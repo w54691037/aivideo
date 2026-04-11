@@ -1,0 +1,4078 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>漫剧AI工作室</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700;900&family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@300;400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+:root {
+  --ink: #0a0a0f;
+  --paper: #f5f0e8;
+  --paper2: #ede8dc;
+  --red: #c0392b;
+  --red2: #e74c3c;
+  --gold: #d4a017;
+  --muted: #8a8070;
+  --border: #c8bfa8;
+  --sidebar-w: 236px;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: radial-gradient(circle at top left, #1a1a24 0%, var(--ink) 42%, #060609 100%);
+  font-family: 'Noto Sans SC', sans-serif;
+  color: var(--ink);
+  min-height: 100vh;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root { display: flex; min-height: 100vh; }
+
+/* ── Sidebar ── */
+.sidebar {
+  width: var(--sidebar-w);
+  background: #12121a;
+  border-right: 1px solid #2a2a3a;
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  top: 0; left: 0; bottom: 0;
+  z-index: 100;
+  box-shadow: 8px 0 24px rgba(0, 0, 0, .2);
+}
+
+.sidebar-logo {
+  padding: 24px 20px 20px;
+  border-bottom: 1px solid #2a2a3a;
+}
+.sidebar-logo h1 {
+  font-family: 'Noto Serif SC', serif;
+  font-size: 17px;
+  font-weight: 900;
+  color: #fff;
+  letter-spacing: 2px;
+  line-height: 1.4;
+}
+.sidebar-logo span {
+  display: block;
+  font-size: 11px;
+  color: var(--gold);
+  letter-spacing: 4px;
+  margin-top: 4px;
+  text-transform: uppercase;
+}
+
+.sidebar-project {
+  padding: 12px 16px;
+  border-bottom: 1px solid #2a2a3a;
+}
+.sidebar-project select {
+  width: 100%;
+  background: #1e1e2e;
+  border: 1px solid #3a3a4a;
+  color: #ccc;
+  padding: 8px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.btn-new-project {
+  width: 100%;
+  margin-top: 8px;
+  background: transparent;
+  border: 1px dashed #3a3a4a;
+  color: #888;
+  padding: 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all .2s;
+  font-family: inherit;
+}
+.btn-new-project:hover { border-color: var(--gold); color: var(--gold); }
+
+.sidebar-nav { flex: 1; padding: 16px 0; }
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 20px;
+  color: #888;
+  cursor: pointer;
+  transition: all .15s;
+  font-size: 14px;
+  position: relative;
+  border: none;
+  background: none;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+}
+.nav-item:hover { color: #ddd; background: #1e1e2e; }
+.nav-item.active {
+  color: #fff;
+  background: #1e1e2e;
+}
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 3px;
+  background: var(--red);
+  border-radius: 0 2px 2px 0;
+}
+.nav-icon { font-size: 16px; }
+.nav-badge {
+  margin-left: auto;
+  background: var(--red);
+  color: white;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+/* ── Main ── */
+.main {
+  margin-left: var(--sidebar-w);
+  flex: 1;
+  background: var(--paper);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  background: var(--paper);
+  border-bottom: 1px solid #d8cdb6;
+  padding: 16px 32px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  box-shadow: 0 2px 10px rgba(0,0,0,.04);
+}
+.topbar-title {
+  font-family: 'Noto Serif SC', serif;
+  font-size: 24px;
+  font-weight: 900;
+  flex: 1;
+}
+.topbar-subtitle {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* ── API Key bar ── */
+.apikey-bar {
+  background: #1e1e2e;
+  padding: 10px 32px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.api-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid #3a3a4a;
+  color: #c8cbd5;
+  background: #151521;
+}
+.api-chip.ready {
+  border-color: #2f8f5b;
+  color: #8de0b3;
+  background: #10251a;
+}
+.api-chip b {
+  font-weight: 600;
+  color: #f5f5f8;
+}
+.apikey-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.api-legend {
+  font-size: 12px;
+  color: #8e93a3;
+}
+
+.api-settings-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.api-setting-card {
+  border: 1px solid var(--border);
+  background: #fbf9f3;
+  border-radius: 8px;
+  padding: 12px;
+}
+.api-setting-card h4 {
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-family: 'Noto Serif SC', serif;
+}
+.api-setting-card p {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.api-setting-card input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: 'JetBrains Mono', monospace;
+  background: #fff;
+}
+.api-setting-card input:focus {
+  outline: none;
+  border-color: var(--ink);
+}
+
+.model-config-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  background: #f8f4ea;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.model-config-hint .left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ── Content ── */
+.content { padding: 28px 32px; flex: 1; }
+
+/* ── Cards ── */
+.card {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 24px;
+}
+.card-header {
+  background: var(--ink);
+  color: white;
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: 'Noto Serif SC', serif;
+  font-size: 15px;
+  font-weight: 700;
+}
+.card-header .step-num {
+  background: var(--red);
+  color: white;
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px;
+  font-weight: 900;
+  font-family: 'JetBrains Mono', monospace;
+  flex-shrink: 0;
+}
+.card-body { padding: 22px; }
+
+/* ── Form controls ── */
+.form-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.form-group { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 150px; }
+.form-group label { font-size: 13px; color: var(--muted); font-weight: 500; }
+.form-group input, .form-group select, .form-group textarea {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 12px;
+  font-family: 'Noto Sans SC', sans-serif;
+  font-size: 14px;
+  background: var(--paper);
+  transition: border .15s;
+}
+.form-group input:focus, .form-group select:focus, .form-group textarea:focus {
+  outline: none; border-color: var(--ink);
+}
+.form-group textarea { resize: vertical; min-height: 80px; }
+
+/* ── Buttons ── */
+.btn {
+  padding: 8px 18px;
+  border-radius: 4px;
+  border: none;
+  font-family: 'Noto Sans SC', sans-serif;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all .15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn-primary { background: var(--ink); color: white; }
+.btn-primary:hover:not(:disabled) { background: #2a2a3a; }
+.btn-danger { background: var(--red); color: white; }
+.btn-danger:hover:not(:disabled) { background: var(--red2); }
+.btn-ghost {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.btn-ghost:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
+.btn-gold { background: var(--gold); color: white; }
+.btn-sm { padding: 6px 11px; font-size: 12px; }
+
+/* ── Status / Loading ── */
+.loading-bar {
+  height: 3px;
+  background: linear-gradient(90deg, var(--red), var(--gold), var(--red));
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: 2px;
+  margin-bottom: 16px;
+}
+@keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.status-done { background: #d4edda; color: #155724; }
+.status-pending { background: #fff3cd; color: #856404; }
+.status-empty { background: var(--paper2); color: var(--muted); }
+
+/* ── Story display ── */
+.story-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.story-meta-item {
+  background: var(--paper2);
+  border-radius: 6px;
+  padding: 12px;
+  border-left: 3px solid var(--red);
+}
+.story-meta-item .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 4px; }
+.story-meta-item .value { font-size: 14px; font-weight: 600; font-family: 'Noto Serif SC', serif; }
+
+.chapter-list { display: flex; flex-direction: column; gap: 12px; }
+.chapter-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.chapter-header {
+  background: var(--paper2);
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.chapter-header h4 { flex: 1; font-size: 14px; font-weight: 600; font-family: 'Noto Serif SC', serif; }
+.chapter-body { padding: 16px; font-size: 14px; line-height: 1.9; color: #333; white-space: pre-wrap; }
+
+/* ── Assets grid ── */
+.assets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+.asset-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: white;
+}
+.asset-card-head {
+  background: var(--paper2);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.asset-card-head h4 { flex: 1; font-size: 14px; font-weight: 700; }
+.asset-type-tag {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.tag-char { background: #e3f2fd; color: #1565c0; }
+.tag-scene { background: #f3e5f5; color: #6a1b9a; }
+
+.asset-card-body { padding: 12px 14px; }
+.asset-desc { font-size: 13px; color: var(--muted); line-height: 1.65; margin-bottom: 10px; }
+
+/* Views: three-view for character */
+.views-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.view-tab {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  background: white;
+  transition: all .1s;
+  font-family: inherit;
+}
+.view-tab.active { background: var(--ink); color: white; border-color: var(--ink); }
+
+.prompt-box {
+  background: #f8f6f2;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 10px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  color: #444;
+  line-height: 1.6;
+  position: relative;
+  cursor: text;
+  user-select: all;
+  min-height: 60px;
+  word-break: break-word;
+}
+.prompt-box:hover { border-color: var(--ink); }
+
+.copy-hint {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+  text-align: right;
+}
+
+/* Image upload area */
+.img-upload-area {
+  border: 2px dashed var(--border);
+  border-radius: 6px;
+  padding: 16px;
+  text-align: center;
+  cursor: pointer;
+  transition: all .15s;
+  margin-top: 8px;
+}
+.img-upload-area:hover { border-color: var(--ink); background: var(--paper); }
+.img-upload-area img { max-width: 100%; max-height: 150px; object-fit: contain; border-radius: 4px; }
+.img-upload-area .upload-hint { font-size: 11px; color: var(--muted); }
+
+.view-images {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+.view-img-slot {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  aspect-ratio: 3/4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper2);
+  cursor: pointer;
+  position: relative;
+  transition: all .15s;
+}
+.view-img-slot:hover { border-color: var(--ink); }
+.view-img-slot img { width: 100%; height: 100%; object-fit: cover; }
+.view-img-slot .slot-label {
+  position: absolute; bottom: 0; left: 0; right: 0;
+  background: rgba(0,0,0,.6);
+  color: white;
+  font-size: 10px;
+  text-align: center;
+  padding: 2px;
+}
+.view-img-slot .slot-empty { font-size: 20px; color: var(--border); }
+
+/* ── Storyboard ── */
+.storyboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 20px;
+}
+.frame-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: white;
+  overflow: hidden;
+  transition: box-shadow .15s;
+}
+.frame-card:hover { box-shadow: 0 4px 20px rgba(0,0,0,.08); }
+.frame-head {
+  background: var(--ink);
+  color: white;
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.frame-num {
+  background: var(--red);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+.frame-chapter { font-size: 12px; color: #aaa; flex: 1; }
+.frame-shot { font-size: 12px; color: var(--gold); }
+
+.frame-body { padding: 14px; }
+.frame-scene-desc {
+  font-size: 14px;
+  line-height: 1.7;
+  margin-bottom: 12px;
+  color: #222;
+  font-family: 'Noto Serif SC', serif;
+}
+
+.video-prompt-section { border-top: 1px solid var(--border); padding-top: 12px; }
+.vp-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--muted);
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.vp-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+.vp-tag {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: var(--paper2);
+  color: var(--muted);
+  font-weight: 500;
+  cursor: pointer;
+  transition: all .1s;
+}
+.vp-tag:hover { background: var(--ink); color: white; }
+.vp-tag.active { background: var(--ink); color: white; }
+
+.frame-actions { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+
+/* ── Reference images picker ── */
+.ref-picker {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  background: var(--paper);
+}
+.ref-picker-label { font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+.ref-thumbs { display: flex; gap: 6px; flex-wrap: wrap; }
+.ref-thumb {
+  width: 48px; height: 48px;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  overflow: hidden;
+  cursor: pointer;
+  position: relative;
+  transition: border-color .1s;
+}
+.ref-thumb.selected { border-color: var(--red); }
+.ref-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.ref-thumb-empty {
+  width: 48px; height: 48px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ── Toast ── */
+.toast-wrap {
+  position: fixed;
+  top: 20px; right: 20px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.toast {
+  background: var(--ink);
+  color: white;
+  padding: 10px 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  animation: toastIn .2s ease;
+  box-shadow: 0 4px 16px rgba(0,0,0,.3);
+}
+.toast.success { border-left: 3px solid #27ae60; }
+.toast.error { border-left: 3px solid var(--red); }
+.toast.info { border-left: 3px solid var(--gold); }
+@keyframes toastIn { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: none; } }
+
+/* ── Empty state ── */
+.empty-state {
+  text-align: center;
+  padding: 60px 20px;
+  color: var(--muted);
+}
+.empty-state .empty-icon { font-size: 48px; margin-bottom: 12px; }
+.empty-state h3 { font-size: 16px; margin-bottom: 6px; font-family: 'Noto Serif SC', serif; }
+.empty-state p { font-size: 13px; }
+
+/* ── Modal ── */
+.modal-overlay {
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,.6);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 1000;
+}
+.modal {
+  background: var(--paper);
+  border-radius: var(--radius);
+  width: 480px;
+  max-width: 90vw;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0,0,0,.4);
+}
+.modal-head {
+  background: var(--ink);
+  color: white;
+  padding: 16px 20px;
+  font-family: 'Noto Serif SC', serif;
+  font-weight: 700;
+}
+.modal-body { padding: 20px; }
+.modal-foot { padding: 12px 20px; background: var(--paper2); display: flex; gap: 8px; justify-content: flex-end; }
+
+/* ── Section header ── */
+.section-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.section-header h2 {
+  font-family: 'Noto Serif SC', serif;
+  font-size: 22px;
+  font-weight: 900;
+}
+.section-divider {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* ── Tabs ── */
+.tabs { display: flex; border-bottom: 2px solid var(--border); margin-bottom: 20px; }
+.tab {
+  padding: 10px 20px;
+  font-size: 14px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+  transition: all .15s;
+  font-family: inherit;
+  background: none;
+  border-top: none; border-left: none; border-right: none;
+  color: var(--muted);
+}
+.tab:hover { color: var(--ink); }
+.tab.active { color: var(--ink); border-bottom-color: var(--red); font-weight: 600; }
+
+/* ── Copied flash ── */
+.copied-flash {
+  position: absolute;
+  inset: 0;
+  background: rgba(39, 174, 96, .9);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 4px;
+  animation: fadeOut .8s .4s forwards;
+}
+@keyframes fadeOut { to { opacity: 0; } }
+
+.filter-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.filter-bar input {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 12px;
+  font-family: inherit;
+  font-size: 13px;
+  background: white;
+}
+.filter-bar input:focus { outline: none; border-color: var(--ink); }
+
+.mobile-project {
+  display: none;
+  padding: 12px 16px;
+  border-bottom: 1px solid #d8cdb6;
+  background: var(--paper);
+  gap: 8px;
+}
+.mobile-project select {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 9px 10px;
+  font-size: 13px;
+  background: #fff;
+  font-family: inherit;
+}
+.mobile-project-actions {
+  display: flex;
+  gap: 8px;
+}
+.mobile-project-actions .btn {
+  flex: 1;
+  justify-content: center;
+}
+.mobile-nav {
+  display: none;
+}
+
+/* responsive */
+@media (max-width: 768px) {
+  :root { --sidebar-w: 0px; }
+  .sidebar { display: none; }
+  .main {
+    margin-left: 0;
+    padding-bottom: 76px;
+  }
+  .topbar {
+    padding: 12px 16px;
+  }
+  .topbar-title {
+    font-size: 20px;
+  }
+  .topbar-subtitle {
+    font-size: 12px;
+    line-height: 1.45;
+    word-break: break-all;
+  }
+  .apikey-bar {
+    padding: 10px 16px;
+    gap: 8px;
+  }
+  .apikey-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+  .content { padding: 16px; }
+  .mobile-project { display: flex; flex-direction: column; }
+  .assets-grid { grid-template-columns: 1fr; }
+  .storyboard-grid { grid-template-columns: 1fr; }
+  .story-lr { grid-template-columns: 1fr; min-height: auto; }
+  .story-toc { border-right: none; border-bottom: 1px solid var(--border); max-height: 40vh; }
+
+  .mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 120;
+    background: #12121a;
+    border-top: 1px solid #2a2a3a;
+    box-shadow: 0 -8px 20px rgba(0,0,0,.24);
+  }
+  .mobile-nav-item {
+    border: none;
+    background: transparent;
+    color: #9fa3b1;
+    font-size: 12px;
+    padding: 8px 6px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    font-family: inherit;
+  }
+  .mobile-nav-item .icon {
+    font-size: 16px;
+    line-height: 1;
+  }
+  .mobile-nav-item.active {
+    color: #fff;
+    background: #1e1e2e;
+  }
+}
+
+/* ── 素材卡片两栏布局 ── */
+.asset-card-layout {
+  display: grid;
+  grid-template-columns: 1fr 140px;
+  gap: 12px;
+  align-items: start;
+}
+@media (max-width: 500px) {
+  .asset-card-layout { grid-template-columns: 1fr; }
+}
+
+/* ── 图片槽（三视图/场景）── */
+.img-slots { display: flex; flex-direction: column; gap: 6px; }
+.img-slot {
+  position: relative;
+  border: 1.5px dashed var(--border);
+  border-radius: 6px;
+  background: var(--paper2);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color .15s;
+}
+.img-slot:hover { border-color: var(--ink); }
+.img-slot.has-img { border-style: solid; border-color: var(--border); }
+.img-slot img {
+  width: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.img-slot.has-img img,
+.scene-img-slot.has-img img {
+  transition: transform .18s ease;
+  transform-origin: center center;
+  will-change: transform;
+}
+.img-slot.has-img:hover img,
+.scene-img-slot.has-img:hover img {
+  transform: scale(1.16);
+}
+@media (hover: none) {
+  .img-slot.has-img:hover img,
+  .scene-img-slot.has-img:hover img {
+    transform: none;
+  }
+}
+.img-slot-label {
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
+  padding: 3px 0 2px;
+  background: rgba(255,255,255,.85);
+  border-top: 1px solid var(--border);
+}
+.img-slot-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 4px 6px;
+  gap: 2px;
+}
+.img-slot-empty span { font-size: 18px; color: var(--border); }
+.img-slot-empty small { font-size: 10px; color: var(--muted); text-align: center; }
+
+/* ── 图片操作栏 ── */
+.img-actions {
+  display: flex;
+  gap: 3px;
+  padding: 4px 4px 4px;
+  background: rgba(255,255,255,.92);
+  border-top: 1px solid var(--border);
+}
+.img-lock-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 2;
+  background: rgba(39, 174, 96, .92);
+  color: #fff;
+  font-size: 10px;
+  border-radius: 999px;
+  padding: 2px 6px;
+}
+.img-action-btn {
+  flex: 1;
+  font-size: 10px;
+  padding: 2px 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: white;
+  cursor: pointer;
+  text-align: center;
+  color: var(--muted);
+  transition: all .1s;
+  font-family: inherit;
+}
+.img-action-btn:hover { background: var(--ink); color: white; border-color: var(--ink); }
+
+/* ── 悬浮放大遮罩 ── */
+.img-zoom-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0,0,0,.75);
+  cursor: zoom-out;
+  animation: fadeInOverlay .15s ease;
+}
+@keyframes fadeInOverlay { from { opacity:0 } to { opacity:1 } }
+.img-zoom-overlay img {
+  max-width: 85vw;
+  max-height: 85vh;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 8px 40px rgba(0,0,0,.6);
+}
+.img-zoom-info {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(0,0,0,.7);
+  color: white;
+  padding: 6px 16px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-family: JetBrains Mono, monospace;
+  white-space: nowrap;
+}
+
+/* ── 场景图片槽（横版）── */
+.scene-img-slot {
+  position: relative;
+  border: 1.5px dashed var(--border);
+  border-radius: 6px;
+  background: var(--paper2);
+  overflow: hidden;
+  cursor: pointer;
+  min-height: 80px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  transition: border-color .15s;
+  margin-top: 8px;
+}
+.scene-img-slot:hover { border-color: var(--ink); }
+.scene-img-slot img { width: 100%; object-fit: cover; border-radius: 4px 4px 0 0; }
+
+/* ── 上传剧本进度条动画 ── */
+.upload-progress {
+  background: #1e1e2e;
+  border-radius: 8px;
+  padding: 20px;
+  text-align: center;
+  color: #ccc;
+}
+.upload-progress .step-text {
+  font-size: 14px;
+  margin-bottom: 12px;
+  min-height: 20px;
+}
+.upload-drop-zone {
+  border: 2px dashed #3a3a4a;
+  border-radius: 8px;
+  padding: 32px 20px;
+  text-align: center;
+  cursor: pointer;
+  transition: all .2s;
+  background: #0a0a0f;
+}
+.upload-drop-zone:hover, .upload-drop-zone.drag-over {
+  border-color: var(--gold);
+  background: #12121a;
+}
+.upload-drop-zone .drop-icon { font-size: 32px; margin-bottom: 8px; }
+.upload-drop-zone p { font-size: 14px; color: #888; margin: 4px 0; }
+.upload-drop-zone strong { color: var(--gold); }
+.btn-upload-script {
+  width: 100%;
+  margin-top: 6px;
+  background: transparent;
+  border: 1px dashed #3a3a4a;
+  color: #888;
+  padding: 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all .2s;
+  font-family: inherit;
+}
+.btn-upload-script:hover { border-color: var(--gold); color: var(--gold); }
+
+/* ── 剧本页左右布局 ── */
+.story-lr {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 0;
+  min-height: 600px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: white;
+}
+.story-toc {
+  border-right: 1px solid var(--border);
+  background: var(--paper2);
+  overflow-y: auto;
+  max-height: 75vh;
+}
+.story-toc-header {
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--paper2);
+  z-index: 1;
+}
+.toc-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  border: none;
+  background: none;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: var(--ink);
+  border-bottom: 1px solid rgba(0,0,0,.04);
+  transition: background .1s;
+  line-height: 1.4;
+}
+.toc-item:hover { background: rgba(0,0,0,.04); }
+.toc-item.active {
+  background: var(--ink);
+  color: white;
+}
+.toc-item .toc-num {
+  font-family: JetBrains Mono, monospace;
+  font-size: 11px;
+  opacity: .6;
+  flex-shrink: 0;
+}
+.toc-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.toc-dot.adapted { background: #27ae60; }
+.toc-dot.not-adapted { background: #bbb; }
+.toc-dot.loading {
+  background: var(--gold);
+  box-shadow: 0 0 0 0 rgba(212, 160, 23, .6);
+  animation: pulseDot 1.2s infinite;
+}
+@keyframes pulseDot {
+  0% { box-shadow: 0 0 0 0 rgba(212, 160, 23, .5); }
+  70% { box-shadow: 0 0 0 8px rgba(212, 160, 23, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(212, 160, 23, 0); }
+}
+
+/* ── 章节内容区 ── */
+.story-chapter-view {
+  overflow-y: auto;
+  max-height: 75vh;
+  display: flex;
+  flex-direction: column;
+}
+.chapter-view-header {
+  padding: 14px 20px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  background: white;
+  z-index: 1;
+}
+.chapter-view-header h3 {
+  flex: 1;
+  font-family: Noto Serif SC, serif;
+  font-size: 16px;
+  font-weight: 700;
+}
+.chapter-view-toolbar {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+}
+.chapter-hint {
+  width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chapter-view-body {
+  padding: 16px 20px;
+  flex: 1;
+}
+
+/* ── 原文/剧本上下分布 ── */
+.content-section {
+  margin-bottom: 20px;
+}
+.content-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.content-original {
+  font-size: 14px;
+  line-height: 2;
+  color: #444;
+  white-space: pre-wrap;
+  max-width: 980px;
+}
+.content-script {
+  font-size: 14px;
+  line-height: 1.95;
+  color: #222;
+  white-space: pre-wrap;
+  background: #fafff8;
+  border-left: 3px solid #27ae60;
+  padding: 12px 14px;
+  border-radius: 0 6px 6px 0;
+  max-width: 980px;
+}
+.content-original.is-muted {
+  background: #f9f6ef;
+  border-left: 3px solid #d8cfbc;
+  padding: 12px 14px;
+  border-radius: 0 6px 6px 0;
+}
+.adapt-banner {
+  background: #fff8e1;
+  border: 1px solid #ffe082;
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: #795548;
+}
+.adapt-btn-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--paper2);
+}
+
+/* ── 分镜图片选择浮层 ── */
+.img-picker-panel {
+  position: absolute;
+  right: 0; top: 100%;
+  z-index: 200;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0,0,0,.12);
+  padding: 10px;
+  width: 260px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.img-picker-panel .picker-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 8px;
+  letter-spacing: 1px;
+}
+.img-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+.img-picker-item {
+  border: 2px solid transparent;
+  border-radius: 4px;
+  overflow: hidden;
+  cursor: pointer;
+  position: relative;
+  aspect-ratio: 1;
+  background: var(--paper2);
+  transition: border-color .1s;
+}
+.img-picker-item:hover { border-color: var(--gold); }
+.img-picker-item.selected { border-color: var(--red); }
+.img-picker-item img { width:100%; height:100%; object-fit:cover; }
+.img-picker-item .picker-label {
+  position: absolute;
+  bottom: 0; left: 0; right: 0;
+  background: rgba(0,0,0,.6);
+  color: white;
+  font-size: 9px;
+  text-align: center;
+  padding: 1px;
+  line-height: 1.3;
+}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback, useRef, useMemo } = React;
+const API = 'http://localhost:8000';
+const WAN_IMAGE_DATAURI_CACHE = new Map();
+const VIDEO_MODEL_OPTIONS = [
+  {
+    value: 'seedance2.0',
+    label: 'Seedance 2.0（@图片锁定）',
+    copyHint: '复制结果为提示词 + @素材名，适合 Seedance 工作流。'
+  },
+  {
+    value: 'wan2.2',
+    label: 'Wan 2.2（img_url 首帧）',
+    copyHint: '复制结果为结构化 JSON（input.prompt + input.img_url）。'
+  }
+];
+
+const OUTPUT_ASPECT_OPTIONS = [
+  {
+    value: '16:9',
+    label: '16:9 横屏',
+    resolution: '1920x1080',
+    wanResolution: '1080P',
+    promptLine: '统一横屏构图，画幅固定为16:9（1920x1080）'
+  },
+  {
+    value: '9:16',
+    label: '9:16 竖屏',
+    resolution: '1080x1920',
+    wanResolution: '1080P',
+    promptLine: '统一竖屏构图，画幅固定为9:16（1080x1920）'
+  }
+];
+
+function normalizeOutputAspect(value) {
+  const v = String(value || '').trim();
+  if (v === '9:16' || v === '9：16' || v === '9 / 16') return '9:16';
+  return '16:9';
+}
+
+function getAspectMeta(value) {
+  const normalized = normalizeOutputAspect(value);
+  return OUTPUT_ASPECT_OPTIONS.find(x => x.value === normalized) || OUTPUT_ASPECT_OPTIONS[0];
+}
+
+function getAspectRatioStyle(value) {
+  const normalized = normalizeOutputAspect(value);
+  return normalized === '9:16' ? '9 / 16' : '16 / 9';
+}
+
+function appendAspectConstraint(promptText, outputAspect) {
+  const meta = getAspectMeta(outputAspect);
+  const base = String(promptText || '').trim();
+  const normalized = base
+    .replace(/(?:^|\n)\s*画幅要求[:：].*(?=\n|$)/g, '')
+    .replace(/(?:^|\n)\s*统一输出画幅[:：].*(?=\n|$)/g, '')
+    .replace(/\b(?:16[:：]\s*9|9[:：]\s*16)\b/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const aspectLine = `画幅要求：${meta.promptLine}`;
+  if (!normalized) return aspectLine;
+  return `${normalized}\n${aspectLine}`;
+}
+
+async function toDataUriFromUrl(url) {
+  if (!url) throw new Error('缺少图片 URL');
+  if (WAN_IMAGE_DATAURI_CACHE.has(url)) return WAN_IMAGE_DATAURI_CACHE.get(url);
+
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`图片读取失败（HTTP ${res.status}）`);
+  const blob = await res.blob();
+  const dataUri = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('图片转 Base64 失败'));
+    reader.readAsDataURL(blob);
+  });
+  WAN_IMAGE_DATAURI_CACHE.set(url, dataUri);
+  return dataUri;
+}
+
+// ── Utils ──
+function useToast() {
+  const [toasts, setToasts] = useState([]);
+  const show = useCallback((msg, type = 'info') => {
+    const id = Date.now();
+    setToasts(t => [...t, { id, msg, type }]);
+    setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 3000);
+  }, []);
+  return { toasts, show };
+}
+
+function extractScriptOnly(text) {
+  let t = String(text || '').trim();
+  if (!t) return t;
+
+  // 去掉代码块包装
+  t = t.replace(/^```[\w-]*\n?/, '').replace(/\n?```$/, '').trim();
+
+  // 若存在“剧本:”段落，优先从其后开始
+  const scriptLabel = t.match(/(?:^|\n)\s*(?:影视剧本|剧本)(?:部分)?\s*[：:]\s*/);
+  if (scriptLabel) {
+    const idx = scriptLabel.index + scriptLabel[0].length;
+    t = t.slice(idx).trim();
+  }
+
+  // 若“原文”出现在前面，且后面有场景标记，则截到第一个场景
+  const markers = ['【场景', '场景1', '场景 1', 'INT.', 'EXT.'];
+  let firstScene = -1;
+  for (const m of markers) {
+    const i = t.indexOf(m);
+    if (i !== -1 && (firstScene === -1 || i < firstScene)) firstScene = i;
+  }
+  if (firstScene > 0) {
+    const head = t.slice(0, firstScene);
+    if (head.includes('原文') || head.includes('小说')) {
+      t = t.slice(firstScene).trim();
+    }
+  }
+
+  return t;
+}
+
+function getImageSlotUrl(images, category, itemId, slot = 'main') {
+  const item = images?.[category]?.[itemId];
+  if (!item) return '';
+  if (typeof item === 'string') return slot === 'main' ? item : '';
+  if (item?.[slot]) return item[slot];
+  if (item?.views?.[slot]) return item.views[slot];
+  return '';
+}
+
+function CopyBox({ text, label }) {
+  const [copied, setCopied] = useState(false);
+  function copy() {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    });
+  }
+  return (
+    <div>
+      {label && <div className="vp-label">{label}</div>}
+      <div className="prompt-box" onClick={copy} style={{position:'relative'}}>
+        {text}
+        {copied && <div className="copied-flash">✓ 已复制</div>}
+      </div>
+      <div className="copy-hint">点击复制</div>
+    </div>
+  );
+}
+
+// ── Toast ──
+function Toasts({ toasts }) {
+  return (
+    <div className="toast-wrap">
+      {toasts.map(t => (
+        <div key={t.id} className={`toast ${t.type}`}>{t.msg}</div>
+      ))}
+    </div>
+  );
+}
+
+// ── Sidebar ──
+const NAV = [
+  { id: 'story', icon: '📖', label: '剧本创作' },
+  { id: 'assets', icon: '🎨', label: '素材提取' },
+  { id: 'storyboard', icon: '🎬', label: '分镜生成' },
+];
+
+function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, onNewProject, onUploadScript }) {
+  return (
+    <div className="sidebar">
+      <div className="sidebar-logo">
+        <h1>漫剧<br/>AI工作室</h1>
+        <span>Manga AI Studio</span>
+      </div>
+      <div className="sidebar-project">
+        <select
+          value={currentProject?.id || ''}
+          onChange={e => {
+            const p = projects.find(x => x.id === e.target.value);
+            if (p) setCurrentProject(p);
+          }}
+        >
+          <option value="">-- 选择项目 --</option>
+          {projects.map(p => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </select>
+        <button className="btn-new-project" onClick={onNewProject}>＋ 新建项目</button>
+        <button className="btn-upload-script" onClick={onUploadScript}>📄 上传剧本</button>
+      </div>
+      <nav className="sidebar-nav">
+        {NAV.map(n => (
+          <button
+            key={n.id}
+            className={`nav-item ${page === n.id ? 'active' : ''}`}
+            onClick={() => setPage(n.id)}
+          >
+            <span className="nav-icon">{n.icon}</span>
+            {n.label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+function MobileProjectBar({ projects, currentProject, setCurrentProject, onNewProject, onUploadScript }) {
+  return (
+    <div className="mobile-project">
+      <select
+        value={currentProject?.id || ''}
+        onChange={e => {
+          const p = projects.find(x => x.id === e.target.value);
+          if (p) setCurrentProject(p);
+        }}
+      >
+        <option value="">-- 选择项目 --</option>
+        {projects.map(p => (
+          <option key={p.id} value={p.id}>{p.name}</option>
+        ))}
+      </select>
+      <div className="mobile-project-actions">
+        <button className="btn btn-ghost btn-sm" onClick={onUploadScript}>上传剧本</button>
+        <button className="btn btn-primary btn-sm" onClick={onNewProject}>新建项目</button>
+      </div>
+    </div>
+  );
+}
+
+function MobileNav({ page, setPage }) {
+  return (
+    <div className="mobile-nav">
+      {NAV.map(n => (
+        <button
+          key={n.id}
+          className={`mobile-nav-item ${page === n.id ? 'active' : ''}`}
+          onClick={() => setPage(n.id)}
+        >
+          <span className="icon">{n.icon}</span>
+          <span>{n.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ApiSettingsModal({
+  onClose,
+  textApiKey,
+  setTextApiKey,
+  imageApiKey,
+  setImageApiKey,
+  videoApiKey,
+  setVideoApiKey,
+  videoApiEndpoint,
+  setVideoApiEndpoint,
+  videoStatusEndpoint,
+  setVideoStatusEndpoint,
+  seedanceModelId,
+  setSeedanceModelId,
+  wanModelId,
+  setWanModelId,
+}) {
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{maxWidth:'680px'}} onClick={e => e.stopPropagation()}>
+        <div className="modal-head">模型 API 配置中心</div>
+        <div className="modal-body">
+          <div className="api-settings-grid">
+            <div className="api-setting-card">
+              <h4>1. 文本模型（小说创作 / 剧本提炼 / 提示词生成）</h4>
+              <input
+                type="password"
+                value={textApiKey}
+                onChange={e => setTextApiKey(e.target.value)}
+                placeholder="输入文本模型 API Key"
+              />
+              <p>用于文字相关 AI 能力，建议长期固定一个可用 key。</p>
+            </div>
+
+            <div className="api-setting-card">
+              <h4>2. 图片模型（角色图 / 场景图）</h4>
+              <input
+                type="password"
+                value={imageApiKey}
+                onChange={e => setImageApiKey(e.target.value)}
+                placeholder="输入图片模型 API Key"
+              />
+              <p>素材页生图会自动使用此 key，不再单独配置。</p>
+            </div>
+
+            <div className="api-setting-card">
+              <h4>3. 视频模型（直连生成）</h4>
+              <input
+                type="password"
+                value={videoApiKey}
+                onChange={e => setVideoApiKey(e.target.value)}
+                placeholder="输入视频模型 API Key"
+              />
+              <input
+                value={videoApiEndpoint}
+                onChange={e => setVideoApiEndpoint(e.target.value)}
+                placeholder="视频提交接口 URL（必填）"
+                style={{marginTop:'8px'}}
+              />
+              <input
+                value={videoStatusEndpoint}
+                onChange={e => setVideoStatusEndpoint(e.target.value)}
+                placeholder="视频状态接口 URL（可选，支持 {task_id}）"
+                style={{marginTop:'8px'}}
+              />
+              <input
+                value={seedanceModelId}
+                onChange={e => setSeedanceModelId(e.target.value)}
+                placeholder="Seedance 模型ID（可选）"
+                style={{marginTop:'8px'}}
+              />
+              <input
+                value={wanModelId}
+                onChange={e => setWanModelId(e.target.value)}
+                placeholder="Wan 模型ID（可选）"
+                style={{marginTop:'8px'}}
+              />
+              <p>分镜页点击“生成视频”会直接调用以上接口并自动回填预览。</p>
+            </div>
+          </div>
+        </div>
+        <div className="modal-foot">
+          <button className="btn btn-primary" onClick={onClose}>完成</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── New Project Modal ──
+function NewProjectModal({ onClose, onCreate }) {
+  const [name, setName] = useState('');
+  async function submit() {
+    if (!name.trim()) return;
+    const res = await fetch(`${API}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+    const data = await res.json();
+    onCreate(data);
+    onClose();
+  }
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()}>
+        <div className="modal-head">新建项目</div>
+        <div className="modal-body">
+          <div className="form-group">
+            <label>项目名称</label>
+            <input
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="如：星辰大海·第一卷"
+              onKeyDown={e => e.key === 'Enter' && submit()}
+              autoFocus
+            />
+          </div>
+        </div>
+        <div className="modal-foot">
+          <button className="btn btn-ghost" onClick={onClose}>取消</button>
+          <button className="btn btn-primary" onClick={submit}>创建</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+// ── Upload Script Modal ──
+function UploadScriptModal({ onClose, onCreate, apiKey, toast }) {
+  const [step, setStep] = useState('pick');   // 'pick' | 'naming' | 'parsing' | 'done'
+  const [file, setFile] = useState(null);
+  const [projectName, setProjectName] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [stepText, setStepText] = useState('');
+  const [result, setResult] = useState(null);
+  const fileInputRef = useRef(null);
+
+  const ACCEPT = '.txt,.docx,.pdf';
+
+  function handleFile(f) {
+    if (!f) return;
+    const ext = f.name.split('.').pop().toLowerCase();
+    if (!['txt','docx','pdf'].includes(ext)) {
+      toast('只支持 txt / docx / pdf 格式', 'error');
+      return;
+    }
+    setFile(f);
+    // 用文件名作为默认项目名（去掉扩展名）
+    setProjectName(f.name.replace(/\.[^.]+$/, '').slice(0, 40));
+    setStep('naming');
+  }
+
+  function onDrop(e) {
+    e.preventDefault();
+    setDragOver(false);
+    handleFile(e.dataTransfer.files[0]);
+  }
+
+  async function startParsing() {
+    if (!file) return;
+    if (!apiKey) { toast('请先在顶部填写 API Key', 'error'); return; }
+    setStep('parsing');
+
+    const steps = [
+      '正在读取文件内容...',
+      'AI 正在识别章节结构...',
+      '正在整理剧本数据...',
+      '正在创建项目...',
+    ];
+    let si = 0;
+    setStepText(steps[0]);
+    const timer = setInterval(() => {
+      si = Math.min(si + 1, steps.length - 1);
+      setStepText(steps[si]);
+    }, 3000);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('project_name', projectName.trim() || file.name.replace(/\.[^.]+$/,''));
+      formData.append('api_key', apiKey);
+
+      const res = await fetch(`${API}/api/story/upload-script`, {
+        method: 'POST',
+        body: formData,
+      });
+      clearInterval(timer);
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || '解析失败');
+      }
+      const data = await res.json();
+      setResult(data);
+      setStep('done');
+    } catch(e) {
+      clearInterval(timer);
+      toast('上传失败：' + e.message, 'error');
+      setStep('naming');
+    }
+  }
+
+  function confirm() {
+    if (result) {
+      onCreate(result.project);
+      onClose();
+    }
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{maxWidth:'480px'}} onClick={e => e.stopPropagation()}>
+        <div className="modal-head">📄 上传剧本</div>
+        <div className="modal-body">
+
+          {/* Step 1: 选择文件 */}
+          {step === 'pick' && (
+            <>
+              <div
+                className={`upload-drop-zone ${dragOver ? 'drag-over' : ''}`}
+                onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={onDrop}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <div className="drop-icon">📄</div>
+                <p><strong>点击选择文件</strong>或拖拽到此处</p>
+                <p>支持 txt · docx · pdf</p>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={ACCEPT}
+                style={{display:'none'}}
+                onChange={e => handleFile(e.target.files[0])}
+              />
+            </>
+          )}
+
+          {/* Step 2: 命名项目 */}
+          {step === 'naming' && (
+            <>
+              <div style={{
+                background:'var(--paper2)', borderRadius:'6px', padding:'10px 12px',
+                marginBottom:'14px', fontSize:'12px', color:'var(--muted)',
+                display:'flex', alignItems:'center', gap:'8px'
+              }}>
+                <span style={{fontSize:'20px'}}>📄</span>
+                <div>
+                  <div style={{fontWeight:600, color:'var(--ink)'}}>{file?.name}</div>
+                  <div>{(file?.size / 1024).toFixed(1)} KB</div>
+                </div>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  style={{marginLeft:'auto'}}
+                  onClick={() => { setFile(null); setStep('pick'); }}
+                >换文件</button>
+              </div>
+              <div className="form-group">
+                <label>项目名称</label>
+                <input
+                  value={projectName}
+                  onChange={e => setProjectName(e.target.value)}
+                  placeholder="如：星辰大海·第一卷"
+                  onKeyDown={e => e.key === 'Enter' && startParsing()}
+                  autoFocus
+                />
+              </div>
+              <div style={{fontSize:'12px', color:'var(--muted)', marginTop:'8px'}}>
+                AI 将自动识别剧本章节结构（支持格式不规范的剧本）
+              </div>
+            </>
+          )}
+
+          {/* Step 3: 解析中 */}
+          {step === 'parsing' && (
+            <div className="upload-progress">
+              <div className="loading-bar" style={{marginBottom:'16px'}} />
+              <div className="step-text">{stepText}</div>
+              <div style={{fontSize:'11px', color:'#666', marginTop:'8px'}}>
+                根据剧本长度，通常需要 15-60 秒
+              </div>
+            </div>
+          )}
+
+          {/* Step 4: 完成 */}
+          {step === 'done' && result && (
+            <div>
+              <div style={{
+                background:'#d4edda', borderRadius:'6px', padding:'12px 14px',
+                marginBottom:'14px', color:'#155724'
+              }}>
+                <div style={{fontWeight:600, marginBottom:'4px'}}>✓ 剧本解析完成</div>
+                <div style={{fontSize:'12px'}}>
+                  共识别 <strong>{result.chapter_count}</strong> 个章节
+                  {result.truncated && '（文件较长，已处理前段，可后续追加）'}
+                </div>
+              </div>
+              <div className="story-meta" style={{marginBottom:'0'}}>
+                <div className="story-meta-item">
+                  <div className="label">作品名称</div>
+                  <div className="value">{result.story.title}</div>
+                </div>
+                <div className="story-meta-item">
+                  <div className="label">题材</div>
+                  <div className="value">{result.story.genre}</div>
+                </div>
+              </div>
+              {result.story.synopsis && (
+                <div style={{
+                  fontSize:'12px', color:'var(--muted)', lineHeight:'1.7',
+                  marginTop:'10px', padding:'8px 10px',
+                  background:'var(--paper2)', borderRadius:'4px'
+                }}>
+                  {result.story.synopsis}
+                </div>
+              )}
+            </div>
+          )}
+
+        </div>
+        <div className="modal-foot">
+          <button className="btn btn-ghost" onClick={onClose}>
+            {step === 'done' ? '关闭' : '取消'}
+          </button>
+          {step === 'naming' && (
+            <button className="btn btn-primary" onClick={startParsing}>
+              🤖 AI 解析章节
+            </button>
+          )}
+          {step === 'done' && (
+            <button className="btn btn-primary" onClick={confirm}>
+              进入项目 →
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────
+// PAGE: 剧本创作
+// ─────────────────────────────────────────────────────
+function StoryPage({ project, apiKey, toast, onUpdated }) {
+  const [form, setForm] = useState({ genre: '玄幻', theme: '', outline: '', chapters: 3 });
+  const [genLoading, setGenLoading] = useState(false);
+  const [story, setStory] = useState(project?.story || null);
+  const [selectedChapter, setSelectedChapter] = useState(0);
+  const [regenLoading, setRegenLoading] = useState({});
+  const [regenInstModal, setRegenInstModal] = useState(null); // chapter_index or null
+  const [regenInst, setRegenInst] = useState('');
+  const [storyType, setStoryType] = useState(project?.story?.story_type || null);
+  const [detectLoading, setDetectLoading] = useState(false);
+  const [adaptLoading, setAdaptLoading] = useState({});  // {chapter_index: bool}
+  const [adaptAllLoading, setAdaptAllLoading] = useState(false);
+  const [chapterViewMode, setChapterViewMode] = useState('original'); // original | script
+
+  useEffect(() => {
+    if (project?.story) {
+      setStory(project.story);
+      setStoryType(project.story.story_type || null);
+    }
+  }, [project]);
+
+  useEffect(() => {
+    const ch = story?.chapters?.[selectedChapter];
+    if (!ch) return;
+    setChapterViewMode(ch.is_adapted && ch.adapted_script ? 'script' : 'original');
+  }, [
+    selectedChapter,
+    story?.chapters?.[selectedChapter]?.is_adapted,
+    story?.chapters?.[selectedChapter]?.adapted_script
+  ]);
+
+  const GENRES = ['玄幻', '都市', '科幻', '古风', '悬疑', '热血', '恋爱', '末世'];
+
+  async function generate() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!project?.id) return toast('请先创建/选择项目', 'error');
+    if (!form.theme || !form.outline) return toast('请填写主题和大纲', 'error');
+    setGenLoading(true);
+    try {
+      const res = await fetch(`${API}/api/story/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...form, project_id: project.id, api_key: apiKey })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      setStory(data);
+      setStoryType(null);
+      setSelectedChapter(0);
+      toast('生成完成！', 'success');
+      onUpdated && onUpdated();
+    } catch(e) { toast('生成失败：' + e.message, 'error'); }
+    setGenLoading(false);
+  }
+
+  // 单章重新生成
+  async function regenChapter(chapterIndex, instruction = '') {
+    setRegenLoading(r => ({...r, [chapterIndex]: true}));
+    try {
+      const res = await fetch(`${API}/api/story/regen-chapter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          chapter_index: chapterIndex,
+          instruction,
+          api_key: apiKey
+        })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const newCh = await res.json();
+      setStory(prev => {
+        const next = JSON.parse(JSON.stringify(prev));
+        const idx = next.chapters.findIndex(c => c.index === chapterIndex);
+        if (idx >= 0) next.chapters[idx] = newCh;
+        return next;
+      });
+      toast('章节已重新生成', 'success');
+      onUpdated && onUpdated();
+    } catch(e) { toast('重新生成失败：' + e.message, 'error'); }
+    setRegenLoading(r => ({...r, [chapterIndex]: false}));
+    setRegenInstModal(null);
+    setRegenInst('');
+  }
+
+  // 检测文体类型
+  async function detectType() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    setDetectLoading(true);
+    try {
+      const res = await fetch(`${API}/api/story/detect-type`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, api_key: apiKey })
+      });
+      const data = await res.json();
+      setStoryType(data.story_type);
+      toast(`检测结果：${data.story_type}`, 'success');
+      onUpdated && onUpdated();
+    } catch(e) { toast('检测失败', 'error'); }
+    setDetectLoading(false);
+  }
+
+  // 提炼单章
+  async function adaptChapter(chapterIndex) {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    setAdaptLoading(a => ({...a, [chapterIndex]: true}));
+    toast('已开始提炼，可切换章节继续操作', 'info');
+    try {
+      const res = await fetch(`${API}/api/story/adapt-chapter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, chapter_index: chapterIndex, api_key: apiKey })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      setStory(prev => {
+        const next = JSON.parse(JSON.stringify(prev));
+        const ch = next.chapters.find(c => c.index === chapterIndex);
+        if (ch) { ch.adapted_script = data.adapted_script; ch.is_adapted = true; }
+        return next;
+      });
+      if (currentCh?.index === chapterIndex) {
+        setChapterViewMode('script');
+      }
+      toast('剧本化完成', 'success');
+      onUpdated && onUpdated();
+    } catch(e) { toast('提炼失败：' + e.message, 'error'); }
+    setAdaptLoading(a => ({...a, [chapterIndex]: false}));
+  }
+
+  // 全部提炼
+  async function adaptAll() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    setAdaptAllLoading(true);
+    toast('已开始批量提炼，可继续浏览其他章节', 'info');
+    try {
+      const res = await fetch(`${API}/api/story/adapt-all-chapters`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, api_key: apiKey })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      toast('全部章节剧本化完成', 'success');
+      onUpdated && onUpdated();
+    } catch(e) { toast('批量提炼失败：' + e.message, 'error'); }
+    setAdaptAllLoading(false);
+  }
+
+  const chapters = story?.chapters || [];
+  const currentCh = chapters[selectedChapter] || null;
+  const adaptedCount = chapters.filter(c => c.is_adapted).length;
+  const scriptText = currentCh?.adapted_script ? extractScriptOnly(currentCh.adapted_script) : '';
+
+  return (
+    <div>
+      <div className="section-header">
+        <h2>📖 剧本创作</h2>
+        <div className="section-divider" />
+        {story && <span className="status-badge status-done">✓ {chapters.length}章</span>}
+        {adaptedCount > 0 && (
+          <span className="status-badge status-done" style={{background:'#d4edda',color:'#155724'}}>
+            📋 {adaptedCount}章已剧本化
+          </span>
+        )}
+      </div>
+
+      {/* 创作参数 */}
+      <div className="card">
+        <div className="card-header"><span className="step-num">1</span>创作参数</div>
+        <div className="card-body">
+          <div className="form-row">
+            <div className="form-group" style={{flexBasis:'120px',flexGrow:0}}>
+              <label>题材方向</label>
+              <select value={form.genre} onChange={e => setForm({...form, genre: e.target.value})}>
+                {GENRES.map(g => <option key={g}>{g}</option>)}
+              </select>
+            </div>
+            <div className="form-group" style={{flexBasis:'80px',flexGrow:0}}>
+              <label>章节数</label>
+              <input type="number" min="1" max="10" value={form.chapters}
+                onChange={e => setForm({...form, chapters: parseInt(e.target.value)})} />
+            </div>
+            <div className="form-group">
+              <label>主题方向</label>
+              <input value={form.theme} placeholder="如：少年逆天改命，从废材到强者"
+                onChange={e => setForm({...form, theme: e.target.value})} />
+            </div>
+          </div>
+          <div className="form-group">
+            <label>大纲关键词</label>
+            <textarea value={form.outline} rows={3}
+              placeholder="如：主角被家族驱逐、偶获上古传承、踏上修炼之路..."
+              onChange={e => setForm({...form, outline: e.target.value})} />
+          </div>
+          {genLoading && <div className="loading-bar" />}
+          <div style={{display:'flex',gap:'8px'}}>
+            <button className="btn btn-primary" onClick={generate} disabled={genLoading}>
+              {genLoading ? '⏳ 生成中...' : '✨ 生成剧本'}
+            </button>
+            {story && <button className="btn btn-ghost" onClick={generate} disabled={genLoading}>🔄 重新生成</button>}
+          </div>
+        </div>
+      </div>
+
+      {/* 剧本提炼区 */}
+      {story && (
+        <div className="card">
+          <div className="card-header">
+            <span className="step-num">2</span>
+            提炼为影视剧本
+            {storyType && (
+              <span style={{
+                marginLeft:'8px', fontSize:'11px', padding:'2px 8px',
+                borderRadius:'10px', fontWeight:600,
+                background: storyType==='剧本' ? '#d4edda' : '#fff3cd',
+                color: storyType==='剧本' ? '#155724' : '#856404'
+              }}>{storyType}</span>
+            )}
+          </div>
+          <div className="card-body">
+            {!storyType ? (
+              <div className="adapt-banner">
+                <span style={{fontSize:'20px'}}>🔍</span>
+                <div style={{flex:1}}>
+                  <div style={{fontWeight:600,marginBottom:'2px'}}>先检测文本类型</div>
+                  <div>AI 判断当前内容是小说还是已有剧本格式</div>
+                </div>
+                <button className="btn btn-primary btn-sm" onClick={detectType} disabled={detectLoading}>
+                  {detectLoading ? '⏳ 检测中...' : '🔍 检测类型'}
+                </button>
+              </div>
+            ) : storyType === '剧本' ? (
+              <div style={{
+                background:'#d4edda',borderRadius:'6px',padding:'10px 14px',
+                fontSize:'13px',color:'#155724'
+              }}>
+                ✓ 当前内容已是剧本格式，可直接进行素材提取
+              </div>
+            ) : (
+              <>
+                <div className="adapt-banner">
+                  <span style={{fontSize:'20px'}}>📋</span>
+                  <div style={{flex:1}}>
+                    <div style={{fontWeight:600,marginBottom:'2px'}}>检测为小说格式</div>
+                    <div>可逐章或批量提炼为影视剧本，提炼后可在「剧本视图 / 原文对照」间切换</div>
+                  </div>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={adaptAll}
+                    disabled={adaptAllLoading}
+                  >
+                    {adaptAllLoading ? '⏳ 提炼中...' : '⚡ 全部提炼'}
+                  </button>
+                </div>
+                <div style={{fontSize:'12px',color:'var(--muted)'}}>
+                  已提炼 {adaptedCount} / {chapters.length} 章
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 章节左右布局 */}
+      {story && (
+        <div className="card" style={{overflow:'hidden'}}>
+          <div className="card-header">
+            <span className="step-num">{storyType ? '3' : '2'}</span>
+            《{story.title}》
+          </div>
+          <div className="story-lr">
+            {/* 左侧目录 */}
+            <div className="story-toc">
+              <div className="story-toc-header">章节目录</div>
+              {chapters.map((ch, i) => (
+                <button
+                  key={ch.index}
+                  className={`toc-item ${selectedChapter===i?'active':''}`}
+                  onClick={() => setSelectedChapter(i)}
+                >
+                  <span className="toc-num">Ch.{ch.index}</span>
+                  <span style={{flex:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>
+                    {ch.title}
+                  </span>
+                  <span
+                    className={`toc-dot ${adaptLoading[ch.index] ? 'loading' : (ch.is_adapted ? 'adapted' : 'not-adapted')}`}
+                    title={adaptLoading[ch.index] ? '提炼中' : (ch.is_adapted ? '已提炼为剧本' : '未提炼')}
+                  />
+                </button>
+              ))}
+            </div>
+
+            {/* 右侧内容 */}
+            {currentCh ? (
+              <div className="story-chapter-view">
+                <div className="chapter-view-header">
+                  <h3>第{currentCh.index}章 {currentCh.title}</h3>
+                  {currentCh.is_adapted && currentCh.adapted_script && (
+                    <div className="chapter-view-toolbar">
+                      <button
+                        className={`btn btn-sm ${chapterViewMode === 'script' ? 'btn-primary' : 'btn-ghost'}`}
+                        onClick={() => setChapterViewMode('script')}
+                      >
+                        剧本视图
+                      </button>
+                      <button
+                        className={`btn btn-sm ${chapterViewMode === 'original' ? 'btn-primary' : 'btn-ghost'}`}
+                        onClick={() => setChapterViewMode('original')}
+                      >
+                        原文对照
+                      </button>
+                    </div>
+                  )}
+                  {storyType === '小说' && !currentCh.is_adapted && (
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => adaptChapter(currentCh.index)}
+                      disabled={adaptLoading[currentCh.index]}
+                      style={{background:'#27ae60',color:'white',border:'none'}}
+                    >
+                      {adaptLoading[currentCh.index] ? '⏳' : '📋'} 提炼剧本
+                    </button>
+                  )}
+                  {(adaptLoading[currentCh.index] || adaptAllLoading) && (
+                    <div className="chapter-hint">
+                      提炼任务进行中，你可以切换章节或切换页面继续操作，结果会自动保存。
+                    </div>
+                  )}
+                </div>
+
+                <div className="chapter-view-body">
+                  {currentCh.is_adapted && scriptText ? (
+                    <>
+                      {chapterViewMode === 'script' && (
+                        <div className="content-section">
+                          <div className="content-section-label">影视剧本</div>
+                          <div className="content-script">{scriptText}</div>
+                        </div>
+                      )}
+                      {chapterViewMode === 'original' && (
+                        <div className="content-section">
+                          <div className="content-section-label">原文（小说）</div>
+                          <div className="content-original is-muted">
+                            {currentCh.original_content || currentCh.content}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="content-section">
+                      <div className="content-section-label">内容</div>
+                      <div className="content-original">
+                        {currentCh.original_content || currentCh.content}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 底部按钮栏 */}
+                <div className="adapt-btn-bar">
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    disabled={regenLoading[currentCh.index]}
+                    onClick={() => regenChapter(currentCh.index)}
+                  >
+                    {regenLoading[currentCh.index] ? '⏳' : '🔄'} 重新生成
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    disabled={regenLoading[currentCh.index]}
+                    onClick={() => { setRegenInstModal(currentCh.index); setRegenInst(''); }}
+                  >
+                    ✏️ 带指令重新生成
+                  </button>
+                  {currentCh.is_adapted && (
+                    <button
+                      className="btn btn-sm"
+                      disabled={adaptLoading[currentCh.index]}
+                      onClick={() => adaptChapter(currentCh.index)}
+                      style={{background:'#27ae60',color:'white',border:'none'}}
+                    >
+                      {adaptLoading[currentCh.index] ? '⏳' : '🔄'} 重新提炼剧本
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div style={{display:'flex',alignItems:'center',justifyContent:'center',
+                color:'var(--muted)',fontSize:'13px',flex:1}}>
+                ← 点击左侧章节查看内容
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 带指令重生成弹窗 */}
+      {regenInstModal !== null && (
+        <div className="modal-overlay" onClick={() => setRegenInstModal(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <div className="modal-head">✏️ 带指令重新生成</div>
+            <div className="modal-body">
+              <div className="form-group">
+                <label>修改方向</label>
+                <textarea
+                  value={regenInst}
+                  onChange={e => setRegenInst(e.target.value)}
+                  rows={3}
+                  placeholder="如：结尾改得更有悬念、增加主角与师兄的对话冲突..."
+                  autoFocus
+                />
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button className="btn btn-ghost" onClick={() => setRegenInstModal(null)}>取消</button>
+              <button
+                className="btn btn-primary"
+                onClick={() => regenChapter(regenInstModal, regenInst)}
+                disabled={!regenInst.trim()}
+              >开始生成</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+// ─────────────────────────────────────────────────────
+// 悬浮放大组件
+// ─────────────────────────────────────────────────────
+function ZoomOverlay({ src, filename, onClose }) {
+  return (
+    <div className="img-zoom-overlay" onClick={onClose}>
+      <img src={src} alt={filename} onClick={e => e.stopPropagation()} />
+      <div className="img-zoom-info">{filename}</div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────
+// 单视角图片槽组件（角色正/侧/背）
+// ─────────────────────────────────────────────────────
+function CharImgSlot({ charId, charName, view, viewLabel, imgUrl, onUpload, isMain=false, isLocked=false, onLock, outputAspect='16:9' }) {
+  const [zoomed, setZoomed] = useState(false);
+  const filename = `${charId}_${charName}_${viewLabel}.png`;
+  const fullUrl = imgUrl ? `${API}${imgUrl}` : null;
+  const ratio = getAspectRatioStyle(outputAspect);
+
+  function download() {
+    if (!fullUrl) return;
+    const a = document.createElement('a');
+    a.href = fullUrl;
+    a.download = filename;
+    a.click();
+  }
+  function copyName() {
+    navigator.clipboard.writeText(filename);
+  }
+
+  return (
+    <>
+      {zoomed && fullUrl && (
+        <ZoomOverlay src={fullUrl} filename={filename} onClose={() => setZoomed(false)} />
+      )}
+      <div className={`img-slot ${fullUrl ? 'has-img' : ''}`} style={isMain ? {border:'1.5px solid #d4a017',borderRadius:'6px'} : {}}>
+        {fullUrl ? (
+          <>
+            {isLocked && <div className="img-lock-badge">已锁定引用</div>}
+            <img
+              src={fullUrl}
+              alt={viewLabel}
+              style={{cursor:'zoom-in', aspectRatio: ratio}}
+              onClick={() => setZoomed(true)}
+            />
+            <div className="img-slot-label">{viewLabel}{isMain && ' ★'}</div>
+            <div className="img-actions">
+              <button className="img-action-btn" onClick={onUpload} title="重新上传">↑换</button>
+              <button className="img-action-btn" onClick={download} title="下载">↓存</button>
+              <button className="img-action-btn" onClick={onLock} title="锁定为分镜引用图">{isLocked ? '🔒已锁' : '🔒锁定'}</button>
+              <button className="img-action-btn" onClick={copyName} title="复制文件名">📋名</button>
+            </div>
+          </>
+        ) : (
+          <div className="img-slot-empty" onClick={onUpload}>
+            <span>＋</span>
+            <small>{viewLabel}</small>
+            <small>点击上传</small>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ─────────────────────────────────────────────────────
+// 场景图片槽组件
+// ─────────────────────────────────────────────────────
+function SceneImgSlot({ sceneId, sceneName, imgUrl, onUpload, isLocked=false, onLock, outputAspect='16:9' }) {
+  const [zoomed, setZoomed] = useState(false);
+  const filename = `${sceneId}_${sceneName}_场景.png`;
+  const fullUrl = imgUrl ? `${API}${imgUrl}` : null;
+  const ratio = getAspectRatioStyle(outputAspect);
+
+  function download() {
+    if (!fullUrl) return;
+    const a = document.createElement('a');
+    a.href = fullUrl;
+    a.download = filename;
+    a.click();
+  }
+  function copyName() {
+    navigator.clipboard.writeText(filename);
+  }
+
+  return (
+    <>
+      {zoomed && fullUrl && (
+        <ZoomOverlay src={fullUrl} filename={filename} onClose={() => setZoomed(false)} />
+      )}
+      <div className={`scene-img-slot ${fullUrl ? 'has-img' : ''}`}>
+        {fullUrl ? (
+          <>
+            {isLocked && <div className="img-lock-badge">已锁定引用</div>}
+            <img
+              src={fullUrl}
+              alt={sceneName}
+              style={{cursor:'zoom-in', width:'100%', aspectRatio: ratio}}
+              onClick={() => setZoomed(true)}
+            />
+            <div className="img-actions" style={{width:'100%'}}>
+              <button className="img-action-btn" onClick={onUpload}>↑ 换图</button>
+              <button className="img-action-btn" onClick={download}>↓ 下载</button>
+              <button className="img-action-btn" onClick={onLock}>{isLocked ? '🔒已锁' : '🔒锁定'}</button>
+              <button className="img-action-btn" onClick={copyName}>📋 复制名</button>
+            </div>
+          </>
+        ) : (
+          <div className="img-slot-empty" onClick={onUpload} style={{padding:'16px'}}>
+            <span>＋</span>
+            <small>点击上传场景图片</small>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ─────────────────────────────────────────────────────
+// PAGE: 素材提取
+// ─────────────────────────────────────────────────────
+function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSettings }) {
+  const [loading, setLoading] = useState(false);
+  const [assets, setAssets] = useState(project?.assets || null);
+  const [regenLoading, setRegenLoading] = useState({});
+  const [activeViews, setActiveViews] = useState({});
+  const [filterText, setFilterText] = useState('');
+  const [tab, setTab] = useState('characters');
+  const [images, setImages] = useState({ characters: {}, scenes: {} });
+  const [imageLocks, setImageLocks] = useState(project?.image_locks || { characters: {}, scenes: {} });
+  const [genLoading, setGenLoading] = useState({});
+  const [outputAspect, setOutputAspect] = useState(
+    normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
+  );
+  const [savingAspect, setSavingAspect] = useState(false);
+
+  useEffect(() => {
+    if (project?.assets) setAssets(project.assets);
+    setImageLocks(project?.image_locks || { characters: {}, scenes: {} });
+    setOutputAspect(
+      normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
+    );
+    if (project) loadImages();
+  }, [project]);
+
+  async function loadImages() {
+    try {
+      const res = await fetch(`${API}/api/images/${project.id}`);
+      setImages(await res.json());
+    } catch(e) {}
+  }
+
+  async function uploadImage(category, itemId, view, file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    const url = `${API}/api/images/upload?project_id=${project.id}&category=${category}&item_id=${itemId}${view ? `&view=${view}` : ''}`;
+    try {
+      await fetch(url, { method: 'POST', body: formData });
+      await loadImages();
+      toast('图片上传成功', 'success');
+    } catch(e) {
+      toast('上传失败', 'error');
+    }
+  }
+
+  async function lockReferenceImage(category, itemId, slot) {
+    if (!project?.id) return;
+    const hasImage = !!getImageSlotUrl(images, category, itemId, slot);
+    if (!hasImage) {
+      toast('该槽位暂无图片，无法锁定', 'error');
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/api/image-locks/reference`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          category,
+          item_id: itemId,
+          slot
+        })
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        if (res.status === 404 || String(data.detail || '').includes('Not Found')) {
+          throw new Error('后端版本过旧，请重启启动器后再试');
+        }
+        if (res.status === 405 || String(data.detail || '').includes('Method Not Allowed')) {
+          throw new Error('后端接口异常（405），请重启后端后再试');
+        }
+        throw new Error(data.detail || '锁定失败');
+      }
+      setImageLocks(data.image_locks || { characters: {}, scenes: {} });
+      toast('已锁定为分镜引用图', 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast('锁定失败：' + e.message, 'error');
+    }
+  }
+
+  async function saveOutputAspect(nextAspect) {
+    if (!project?.id) return;
+    setSavingAspect(true);
+    try {
+      const model = project?.video_model || project?.storyboard?.video_model || 'seedance2.0';
+      const res = await fetch(`${API}/api/video-model-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          video_model: model,
+          output_aspect: nextAspect
+        })
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        if (res.status === 404 || String(data.detail || '').includes('Not Found')) {
+          throw new Error('后端版本过旧，请重启启动器后再试');
+        }
+        throw new Error(data.detail || '保存失败');
+      }
+      const normalizedAspect = normalizeOutputAspect(data.output_aspect || nextAspect);
+      setOutputAspect(normalizedAspect);
+      toast('项目画幅已更新，后续生图与生视频将统一此比例；已生成图片需按新画幅重新生成', 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast('设置失败：' + e.message, 'error');
+    }
+    setSavingAspect(false);
+  }
+
+  function pickAndUpload(category, itemId, view) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = e => {
+      if (e.target.files[0]) uploadImage(category, itemId, view, e.target.files[0]);
+    };
+    input.click();
+  }
+
+  async function extract() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!project?.story) return toast('请先在剧本页面生成剧本', 'error');
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/api/assets/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, api_key: apiKey })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      setAssets(data);
+      toast('素材提取完成！', 'success');
+    } catch(e) {
+      toast('提取失败：' + e.message, 'error');
+    }
+    setLoading(false);
+  }
+
+  async function regenPrompt(assetType, assetId, view) {
+    const key = `${assetType}_${assetId}_${view || ''}`;
+    setRegenLoading(r => ({...r, [key]: true}));
+    try {
+      const res = await fetch(`${API}/api/assets/regenerate-prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, asset_type: assetType, asset_id: assetId, view, api_key: apiKey })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      setAssets(prev => {
+        const next = JSON.parse(JSON.stringify(prev));
+        if (assetType === 'character') {
+          const cp = next.prompts.characters.find(c => c.character_id === assetId);
+          if (cp && view) cp.views[view] = data.prompt;
+        } else {
+          const sp = next.prompts.scenes.find(s => s.scene_id === assetId);
+          if (sp) sp.prompt = data.prompt;
+        }
+        return next;
+      });
+      toast('提示词已重新生成', 'success');
+    } catch(e) {
+      toast('重新生成失败', 'error');
+    }
+    setRegenLoading(r => ({...r, [key]: false}));
+  }
+
+  // 生成角色单视角图
+  async function generateCharImg(charId, view) {
+    if (!imgApiKey) return toast('请先填写即梦 API Key', 'error');
+    const key = `${charId}_${view}`;
+    setGenLoading(g => ({...g, [key]: true}));
+    try {
+      const res = await fetch(`${API}/api/images/generate-char-view`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          project_id: project.id,
+          character_id: charId,
+          view: view,
+          img_api_key: imgApiKey,
+          style_extra: project?.style?.base || '',
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || '生图失败');
+      }
+      await loadImages();
+      toast('生图成功！', 'success');
+    } catch(e) {
+      toast('生图失败：' + e.message, 'error');
+    }
+    setGenLoading(g => ({...g, [key]: false}));
+  }
+
+  // 一键生成角色全部三视角
+  async function generateCharAllViews(charId) {
+    if (!imgApiKey) return toast('请先填写即梦 API Key', 'error');
+    const key = `${charId}_all`;
+    setGenLoading(g => ({...g, [key]: true}));
+    try {
+      const res = await fetch(`${API}/api/images/generate-char-all-views`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          project_id: project.id,
+          character_id: charId,
+          img_api_key: imgApiKey,
+          style_extra: project?.style?.base || '',
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || '生图失败');
+      }
+      const data = await res.json();
+      await loadImages();
+      const results = data.results || {};
+      const failed = Object.entries(results).filter(([_k, v]) => !v.ok).map(([k, _v]) => k);
+      if (failed.length === 0) toast('三视图全部生成成功！', 'success');
+      else toast(`部分失败：${failed.join('、')}`, 'error');
+    } catch(e) {
+      toast('生图失败：' + e.message, 'error');
+    }
+    setGenLoading(g => ({...g, [key]: false}));
+  }
+
+  // 生成场景图
+  async function generateSceneImg(sceneId) {
+    if (!imgApiKey) return toast('请先填写即梦 API Key', 'error');
+    setGenLoading(g => ({...g, [`scene_${sceneId}`]: true}));
+    try {
+      const res = await fetch(`${API}/api/images/generate-scene`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          project_id: project.id,
+          scene_id: sceneId,
+          img_api_key: imgApiKey,
+          style_extra: project?.style?.base || '',
+        })
+      });
+      if (!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || '生图失败');
+      await loadImages();
+      toast('场景图生成成功！', 'success');
+    } catch(e) {
+      toast('生图失败：' + e.message, 'error');
+    }
+    setGenLoading(g => ({...g, [`scene_${sceneId}`]: false}));
+  }
+
+  const chars = assets?.characters || [];
+  const scenes = assets?.scenes || [];
+  const charPrompts = assets?.prompts?.characters || [];
+  const scenePrompts = assets?.prompts?.scenes || [];
+  const aspectMeta = getAspectMeta(outputAspect);
+  const filteredChars = chars.filter(c => c.name.includes(filterText) || (c.appearance||'').includes(filterText));
+  const filteredScenes = scenes.filter(s => s.name.includes(filterText) || (s.description||'').includes(filterText));
+
+  return (
+    <div>
+      <div className="section-header">
+        <h2>🎨 素材提取</h2>
+        <div className="section-divider" />
+        {assets && <span className="status-badge status-done">✓ {chars.length}个角色 · {scenes.length}个场景</span>}
+      </div>
+
+      {/* Step 1: 提取素材 */}
+      <div className="card">
+        <div className="card-header"><span className="step-num">1</span>从剧本提取角色与场景</div>
+        <div className="card-body">
+          <p style={{fontSize:'13px', color:'var(--muted)', marginBottom:'12px'}}>
+            系统将自动分析剧本，提取所有角色的外貌描述、场景设定，并生成文生图提示词。
+          </p>
+          {loading && <div className="loading-bar" />}
+          <div style={{display:'flex', gap:'8px'}}>
+            <button className="btn btn-primary" onClick={extract} disabled={loading || !project?.story}>
+              {loading ? '⏳ 分析中...' : '🔍 提取素材'}
+            </button>
+            {assets && <button className="btn btn-ghost" onClick={extract} disabled={loading}>🔄 重新提取</button>}
+          </div>
+        </div>
+      </div>
+
+      {assets && (
+        <div className="card">
+          <div className="card-header"><span className="step-num">2</span>提示词 & 图片管理</div>
+          <div className="card-body">
+
+            <div className="model-config-hint">
+              <div className="left">
+                <span>{imgApiKey ? '✅' : '⚠️'}</span>
+                <span>{imgApiKey ? '图片模型已配置，可直接生图' : '图片模型未配置，生图按钮将不可用'}</span>
+              </div>
+              <button className="btn btn-ghost btn-sm" onClick={onOpenApiSettings}>
+                打开 API 配置中心
+              </button>
+            </div>
+            <div className="model-config-hint" style={{marginTop:'8px', marginBottom:'12px'}}>
+              <div className="left">
+                <span>📐</span>
+                <span>项目统一画幅：{aspectMeta.label}（{aspectMeta.resolution}）</span>
+              </div>
+              <select
+                value={outputAspect}
+                disabled={savingAspect}
+                onChange={e => saveOutputAspect(e.target.value)}
+                style={{
+                  minWidth:'140px',
+                  background:'var(--paper2)',
+                  border:'1px solid var(--border)',
+                  color:'var(--ink)',
+                  borderRadius:'6px',
+                  padding:'6px 10px',
+                  fontSize:'12px'
+                }}
+              >
+                {OUTPUT_ASPECT_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+            <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'10px'}}>
+              生图阶段确定画幅后，角色图、场景图、后续视频提示词都会沿用同一比例，避免后裁切和补边。
+            </div>
+
+            {/* 搜索和 Tab */}
+            <div className="filter-bar">
+              <input
+                placeholder="搜索角色/场景..."
+                value={filterText}
+                onChange={e => setFilterText(e.target.value)}
+              />
+            </div>
+            <div className="tabs">
+              <button className={`tab ${tab==='characters'?'active':''}`} onClick={() => setTab('characters')}>
+                👤 角色 ({chars.length})
+              </button>
+              <button className={`tab ${tab==='scenes'?'active':''}`} onClick={() => setTab('scenes')}>
+                🏞️ 场景 ({scenes.length})
+              </button>
+            </div>
+
+            {/* 角色列表 */}
+            {tab === 'characters' && (
+              <div className="assets-grid">
+                {filteredChars.map(char => {
+                  const cp = charPrompts.find(p => p.character_id === char.id);
+                  const activeView = activeViews[char.id] || 'front';
+                  const VIEW_LABELS = { front: '正面', side: '侧面', back: '背面' };
+                  const charNameSafe = char.name.replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
+
+                  return (
+                    <div className="asset-card" key={char.id}>
+                      <div className="asset-card-head">
+                        <span style={{fontSize:'18px'}}>👤</span>
+                        <h4>{char.name}</h4>
+                        <span className="asset-type-tag tag-char">{char.role}</span>
+                      </div>
+                      <div className="asset-card-body">
+                        <div className="asset-card-layout">
+                          {/* 左栏：描述 + 提示词 */}
+                          <div>
+                            <div className="asset-desc">{char.appearance}</div>
+                            {cp && (
+                              <>
+                                <div className="views-tabs">
+                                  {['front','side','back'].map(v => (
+                                    <button
+                                      key={v}
+                                      className={`view-tab ${activeView===v?'active':''}`}
+                                      onClick={() => setActiveViews(a => ({...a, [char.id]: v}))}
+                                    >{VIEW_LABELS[v]}</button>
+                                  ))}
+                                </div>
+                                <CopyBox text={cp.views?.[activeView] || ''} />
+                                <div style={{marginTop:'6px', display:'flex', gap:'5px', flexWrap:'wrap'}}>
+                                  <button
+                                    className="btn btn-ghost btn-sm"
+                                    disabled={regenLoading[`character_${char.id}_${activeView}`]}
+                                    onClick={() => regenPrompt('character', char.id, activeView)}
+                                  >
+                                    {regenLoading[`character_${char.id}_${activeView}`] ? '⏳' : '🔄'} 重新生成
+                                  </button>
+                                  {imgApiKey && (
+                                    <button
+                                      className="btn btn-sm"
+                                      disabled={genLoading[`${char.id}_${activeView}`] || genLoading[`${char.id}_all`]}
+                                      onClick={() => generateCharImg(char.id, activeView)}
+                                      style={{background:'linear-gradient(135deg,#c0392b,#d4a017)',color:'white',border:'none'}}
+                                      title={`生成${VIEW_LABELS[activeView]}图`}
+                                    >
+                                      {genLoading[`${char.id}_${activeView}`] ? '⏳' : '🎨'} 生成{VIEW_LABELS[activeView]}
+                                    </button>
+                                  )}
+                                  {imgApiKey && (
+                                    <button
+                                      className="btn btn-sm"
+                                      disabled={genLoading[`${char.id}_all`] || genLoading[`${char.id}_front`] || genLoading[`${char.id}_side`] || genLoading[`${char.id}_back`]}
+                                      onClick={() => generateCharAllViews(char.id)}
+                                      style={{
+                                        background: genLoading[`${char.id}_all`]
+                                          ? '#666'
+                                          : 'linear-gradient(135deg,#1565c0,#6a1b9a)',
+                                        color:'white', border:'none', fontSize:'10px'
+                                      }}
+                                      title="一键生成正面、侧面、背面三张图"
+                                    >
+                                      {genLoading[`${char.id}_all`] ? '⏳ 生成中...' : '⚡ 一键三视图'}
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
+
+                          {/* 右栏：三视图+主参考图槽 */}
+                          <div className="img-slots">
+                            {['front','side','back'].map(v => {
+                              const imgUrl = getImageSlotUrl(images, 'characters', char.id, v);
+                              return (
+                                <CharImgSlot
+                                  key={v}
+                                  charId={char.id}
+                                  charName={charNameSafe}
+                                  view={v}
+                                  viewLabel={VIEW_LABELS[v]}
+                                  imgUrl={imgUrl}
+                                  onUpload={() => pickAndUpload('characters', char.id, v)}
+                                  isLocked={imageLocks?.characters?.[char.id] === v}
+                                  onLock={() => lockReferenceImage('characters', char.id, v)}
+                                  outputAspect={outputAspect}
+                                />
+                              );
+                            })}
+                            {/* 第四槽：主参考图（可用于锁定为分镜引用） */}
+                            <CharImgSlot
+                              charId={char.id}
+                              charName={charNameSafe}
+                              view="main"
+                              viewLabel="主参考"
+                              imgUrl={getImageSlotUrl(images, 'characters', char.id, 'main')}
+                              onUpload={() => pickAndUpload('characters', char.id, 'main')}
+                              isMain={true}
+                              isLocked={imageLocks?.characters?.[char.id] === 'main'}
+                              onLock={() => lockReferenceImage('characters', char.id, 'main')}
+                              outputAspect={outputAspect}
+                            />
+                            <div style={{fontSize:'11px', color:'var(--muted)', textAlign:'center', marginTop:'2px'}}>
+                              当前锁定：{(() => {
+                                const slot = imageLocks?.characters?.[char.id];
+                                const map = { front:'正面', side:'侧面', back:'背面', main:'主参考' };
+                                return slot ? map[slot] || slot : '未锁定';
+                              })()}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 场景列表 */}
+            {tab === 'scenes' && (
+              <div className="assets-grid">
+                {filteredScenes.map(scene => {
+                  const sp = scenePrompts.find(p => p.scene_id === scene.id);
+                  const imgUrl = getImageSlotUrl(images, 'scenes', scene.id, 'main');
+                  const sceneNameSafe = scene.name.replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
+
+                  return (
+                    <div className="asset-card" key={scene.id}>
+                      <div className="asset-card-head">
+                        <span style={{fontSize:'18px'}}>🏞️</span>
+                        <h4>{scene.name}</h4>
+                        <span className="asset-type-tag tag-scene">{scene.type}</span>
+                      </div>
+                      <div className="asset-card-body">
+                        <div className="asset-desc">{scene.description}</div>
+                        {scene.mood && (
+                          <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'8px'}}>
+                            氛围：{scene.mood}
+                          </div>
+                        )}
+                        {sp && (
+                          <>
+                            <CopyBox text={sp.prompt} />
+                            {sp.composition_note && (
+                              <div style={{fontSize:'11px', color:'var(--muted)', marginTop:'6px'}}>
+                                💡 {sp.composition_note}
+                              </div>
+                            )}
+                            <div style={{marginTop:'6px', display:'flex', gap:'5px', flexWrap:'wrap'}}>
+                              <button
+                                className="btn btn-ghost btn-sm"
+                                disabled={regenLoading[`scene_${scene.id}_`]}
+                                onClick={() => regenPrompt('scene', scene.id, null)}
+                              >
+                                {regenLoading[`scene_${scene.id}_`] ? '⏳' : '🔄'} 重新生成
+                              </button>
+                              {imgApiKey && (
+                                <button
+                                  className="btn btn-sm"
+                                  disabled={genLoading[`scene_${scene.id}`]}
+                                  onClick={() => generateSceneImg(scene.id)}
+                                  style={{background:'linear-gradient(135deg,#6a1b9a,#1565c0)',color:'white',border:'none'}}
+                                >
+                                  {genLoading[`scene_${scene.id}`] ? '⏳' : '🎨'} 生成场景图
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                        {/* 场景图片槽 */}
+                        <SceneImgSlot
+                          sceneId={scene.id}
+                          sceneName={sceneNameSafe}
+                          imgUrl={imgUrl}
+                          onUpload={() => pickAndUpload('scenes', scene.id, null)}
+                          isLocked={imageLocks?.scenes?.[scene.id] === 'main'}
+                          onLock={() => lockReferenceImage('scenes', scene.id, 'main')}
+                          outputAspect={outputAspect}
+                        />
+                        <div style={{fontSize:'11px', color:'var(--muted)', marginTop:'4px'}}>
+                          当前锁定：{imageLocks?.scenes?.[scene.id] === 'main' ? '主参考' : '未锁定'}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────
+// PAGE: 分镜生成 V2
+// ─────────────────────────────────────────────────────
+
+function resolveVideoUrl(item) {
+  // 修复问题5：优先用本地文件，下载失败（local_url 为空）时降级到 source_url
+  const local = item?.local_url || '';
+  if (local) {
+    return String(local).startsWith('http') ? local : `${API}${local}`;
+  }
+  // 降级：使用原始视频 URL（CDN 链接，可能有时效性）
+  return item?.source_url || '';
+}
+
+function FrameCard({
+  frame,
+  images,
+  assets,
+  imageLocks,
+  onRegen,
+  regenLoading,
+  toast,
+  videoModel = 'seedance2.0',
+  outputAspect = '16:9',
+  frameVideo = null,
+  onGenerateVideo = null,
+  generatingVideo = false,
+  videoGenEnabled = false
+}) {
+  const [copied, setCopied] = useState(false);
+  const [wanPreparing, setWanPreparing] = useState(false);
+
+  const isWan = videoModel === 'wan2.2';
+  const isSeedance = !isWan;
+  const aspectMeta = getAspectMeta(outputAspect);
+  const basePrompt = typeof frame.video_prompt === 'string'
+    ? frame.video_prompt
+    : (frame.video_prompt?.full_prompt || JSON.stringify(frame.video_prompt || ''));
+  const normalizedBasePrompt = String(basePrompt || '')
+    .replace(/@[\w.\-_\u4e00-\u9fa5]+/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  const promptWithAspect = appendAspectConstraint(normalizedBasePrompt, outputAspect);
+
+  const charIds = frame.characters_involved || [];
+  const chars = (assets?.characters || []).filter(c => charIds.includes(c.id));
+  const scene = (assets?.scenes || []).find(s => s.id === frame.scene_id);
+  const isLoading = regenLoading[frame.id];
+  const lockViewLabels = { main: '主参考', front: '正面', side: '侧面', back: '背面' };
+
+  const charLockedImgs = [];
+  const missingCharLocks = [];
+
+  chars.forEach(char => {
+    const lockedSlot = imageLocks?.characters?.[char.id];
+    if (!lockedSlot) {
+      missingCharLocks.push(char.name);
+      return;
+    }
+    const url = getImageSlotUrl(images, 'characters', char.id, lockedSlot);
+    const label = lockViewLabels[lockedSlot] || lockedSlot;
+    if (!url) {
+      missingCharLocks.push(`${char.name}（已锁定${label}但无图片）`);
+      return;
+    }
+    const cname = (char.name || '').replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
+    const filename = `${char.id}_${cname}_${label}.png`;
+    const resolvedUrl = String(url).startsWith('http') ? url : `${API}${url}`;
+    charLockedImgs.push({ kind: 'character', url, resolvedUrl, filename, label: `${char.name}·${label}` });
+  });
+
+  let sceneLockedRef = null;
+  if (scene && imageLocks?.scenes?.[scene.id] === 'main') {
+    const url = getImageSlotUrl(images, 'scenes', scene.id, 'main');
+    if (url) {
+      const sname = (scene.name || '').replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
+      const filename = `${scene.id}_${sname}_场景.png`;
+      const resolvedUrl = String(url).startsWith('http') ? url : `${API}${url}`;
+      sceneLockedRef = { kind: 'scene', url, resolvedUrl, filename, label: `场景·${scene.name}` };
+    }
+  }
+
+  let sceneAutoRef = null;
+  if (!sceneLockedRef && scene) {
+    const url = getImageSlotUrl(images, 'scenes', scene.id, 'main');
+    if (url) {
+      const sname = (scene.name || '').replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
+      const filename = `${scene.id}_${sname}_场景.png`;
+      const resolvedUrl = String(url).startsWith('http') ? url : `${API}${url}`;
+      sceneAutoRef = { kind: 'scene', url, resolvedUrl, filename, label: `场景·${scene.name}` };
+    }
+  }
+
+  const sceneRefForWan = sceneLockedRef;
+  const sceneRefForSeedance = sceneLockedRef || sceneAutoRef;
+  const lockedImgs = isWan
+    ? [...charLockedImgs, ...(sceneRefForWan ? [sceneRefForWan] : [])]
+    : [...charLockedImgs, ...(sceneRefForSeedance ? [sceneRefForSeedance] : [])];
+
+  const atRefs = lockedImgs.map(i => `@${i.filename}`).join(' ');
+  const seedancePrompt = atRefs ? `${promptWithAspect}\n${atRefs}` : promptWithAspect;
+  const wanPrimaryRef = sceneRefForWan || charLockedImgs[0] || null;
+  const wanPayload = {
+    model: 'wan2.2-i2v-plus',
+    input: { prompt: promptWithAspect },
+    parameters: { resolution: aspectMeta.wanResolution, prompt_extend: true }
+  };
+  if (wanPrimaryRef) {
+    wanPayload.input.img_url = wanPrimaryRef.resolvedUrl;
+  }
+  const outputText = isWan ? JSON.stringify(wanPayload, null, 2) : seedancePrompt;
+  const canUseForVideo = isSeedance ? missingCharLocks.length === 0 : !!wanPrimaryRef;
+
+  async function copy() {
+    if (wanPreparing) return;
+    if (isSeedance && !canUseForVideo) {
+      toast(`请先在「素材提取」页为以下角色锁定参考图：${missingCharLocks.join('、')}`, 'error');
+      return;
+    }
+    if (isWan && !wanPrimaryRef) {
+      toast('Wan 2.2 需要首帧参考图：请在素材页锁定一个角色主参考图或当前场景图', 'error');
+      return;
+    }
+    try {
+      let textToCopy = outputText;
+      if (isWan && wanPrimaryRef) {
+        setWanPreparing(true);
+        const base64DataUri = await toDataUriFromUrl(wanPrimaryRef.resolvedUrl);
+        const payloadForCopy = JSON.parse(JSON.stringify(wanPayload));
+        payloadForCopy.input.img_url = base64DataUri;
+        textToCopy = JSON.stringify(payloadForCopy, null, 2);
+      }
+      await navigator.clipboard.writeText(textToCopy);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+      if (isWan) toast('已复制 Wan 请求体（含 Base64 原图）', 'success');
+    } catch (e) {
+      toast(`复制失败：${e.message || e}`, 'error');
+    } finally {
+      if (isWan) setWanPreparing(false);
+    }
+  }
+
+  // 修复问题5：视频预览 URL 通过 resolveVideoUrl 统一解析，含降级逻辑
+  const frameVideoUrl = frameVideo ? resolveVideoUrl(frameVideo) : '';
+  // pending/timeout 状态展示
+  const frameVideoPending = frameVideo && (frameVideo.status === 'pending' || frameVideo.status === 'timeout');
+  const frameVideoDownloadError = frameVideo?.download_error || '';
+
+  return (
+    <div className="frame-card">
+      <div className="frame-head">
+        <span className="frame-num">#{frame.sequence}</span>
+        <span className="frame-chapter">{frame.chapter}</span>
+        {frame.duration && <span className="frame-shot">{frame.duration}</span>}
+      </div>
+      <div className="frame-body">
+        <div className="frame-scene-desc">{frame.scene_description}</div>
+
+        {/* 锁定引用图 */}
+        <div style={{position:'relative', marginBottom:'8px'}}>
+          <div style={{display:'flex', alignItems:'center', gap:'6px', flexWrap:'wrap'}}>
+            {lockedImgs.map(img => (
+              <div
+                key={img.filename}
+                style={{
+                  display:'flex', alignItems:'center', gap:'3px',
+                  background:'var(--paper2)', borderRadius:'4px',
+                  padding:'2px 6px', fontSize:'10px', color:'var(--ink)'
+                }}
+              >
+                <img src={img.resolvedUrl} alt=""
+                  style={{width:'16px',height:'16px',objectFit:'cover',borderRadius:'2px'}} />
+                <span style={{fontFamily:'JetBrains Mono,monospace'}}>
+                  {isSeedance ? `@${img.filename}` : img.filename}
+                </span>
+              </div>
+            ))}
+            {lockedImgs.length === 0 && (
+              <span style={{fontSize:'12px', color:'var(--muted)'}}>暂无可用的锁定引用图</span>
+            )}
+          </div>
+          {isSeedance && !canUseForVideo && (
+            <div style={{
+              marginTop:'8px', padding:'8px 10px',
+              border:'1px solid #ffe082', borderRadius:'6px',
+              background:'#fff8e1', color:'#7a5a00', fontSize:'12px'
+            }}>
+              ⚠️ 生视频前请先锁定角色参考图：{missingCharLocks.join('、')}
+            </div>
+          )}
+        </div>
+
+        {/* 视频提示词 */}
+        <div className="video-prompt-section">
+          <div className="vp-label">
+            {isWan ? 'Wan 请求体' : '视频提示词'}
+            {isSeedance && atRefs && <span style={{color:'var(--gold)',marginLeft:'6px',fontSize:'10px'}}>含 @ 引用</span>}
+          </div>
+          <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'6px'}}>
+            统一画幅：{aspectMeta.label}（{aspectMeta.resolution}）
+          </div>
+          {isWan && (
+            <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'6px'}}>
+              Wan 首帧参考：{wanPrimaryRef ? wanPrimaryRef.label : '未设置（请锁定角色主参考或场景图）'}
+            </div>
+          )}
+          <div
+            className="prompt-box"
+            onClick={copy}
+            style={{position:'relative', lineHeight:'1.8', minHeight:'80px', whiteSpace:'pre-wrap'}}
+          >
+            {outputText}
+            {copied && <div className="copied-flash">✓ 已复制</div>}
+          </div>
+          <div className="copy-hint">
+            {isWan ? '点击复制结构化 JSON（自动把首帧图转为 Base64 原图）' : '点击复制完整提示词（含@引用）'}
+          </div>
+
+          <div className="frame-actions">
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={!canUseForVideo || wanPreparing}
+              onClick={copy}
+            >
+              {isWan && wanPreparing ? '⏳ 处理中...' : `📋 ${isWan ? '复制 Wan 请求体' : '复制用于生视频'}`}
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              disabled={isLoading}
+              onClick={() => onRegen(frame.id)}
+            >
+              {isLoading ? '⏳ 生成中...' : '🔄 重新生成'}
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              disabled={!canUseForVideo || generatingVideo || !videoGenEnabled}
+              onClick={() => onGenerateVideo && onGenerateVideo(frame.id)}
+              title={videoGenEnabled ? '直接调用视频API生成并自动回填预览' : '请先在API配置中心填写视频API Key与提交接口'}
+            >
+              {generatingVideo ? '⏳ 生视频中...' : '🎥 生成视频'}
+            </button>
+          </div>
+
+          {/* 视频预览区 */}
+          <div style={{
+            marginTop:'10px', border:'1px solid var(--border)',
+            borderRadius:'8px', background:'var(--paper2)', padding:'8px'
+          }}>
+            <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'6px'}}>
+              该分镜视频预览（按 frame_id 绑定，显示最新一条）
+            </div>
+
+            {/* pending/timeout 状态 */}
+            {frameVideoPending && (
+              <div style={{
+                padding:'10px', fontSize:'12px', color:'#7a5a00',
+                border:'1px solid #ffe082', borderRadius:'6px', background:'#fff8e1'
+              }}>
+                ⏳ {frameVideo.status === 'timeout' ? '生成超时' : '任务已提交，等待完成'}
+                {frameVideo.task_id && (
+                  <span style={{marginLeft:'6px', fontFamily:'JetBrains Mono,monospace', fontSize:'11px'}}>
+                    task_id: {frameVideo.task_id}
+                  </span>
+                )}
+                <div style={{marginTop:'4px', fontSize:'11px', color:'var(--muted)'}}>
+                  {frameVideo.status_note}
+                </div>
+              </div>
+            )}
+
+            {/* 下载失败但有 source_url 可播放 */}
+            {!frameVideoPending && frameVideoDownloadError && frameVideoUrl && (
+              <div style={{
+                padding:'6px 8px', fontSize:'11px', color:'#856404',
+                background:'#fff3cd', borderRadius:'4px', marginBottom:'6px'
+              }}>
+                ⚠️ 本地下载失败（{frameVideoDownloadError}），以下视频直接从云端播放，可能有时效性
+              </div>
+            )}
+
+            {/* 正常视频播放 */}
+            {!frameVideoPending && frameVideoUrl && (
+              <video
+                src={frameVideoUrl}
+                controls
+                preload="metadata"
+                style={{width:'100%', maxHeight:'220px', background:'#000', borderRadius:'6px'}}
+              />
+            )}
+
+            {/* 无视频 */}
+            {!frameVideoPending && !frameVideoUrl && (
+              <div style={{
+                padding:'10px', fontSize:'12px', color:'var(--muted)',
+                border:'1px dashed var(--border)', borderRadius:'6px', background:'white'
+              }}>
+                还没有绑定到该分镜的视频结果。
+              </div>
+            )}
+
+            {/* 下载按钮 */}
+            {!frameVideoPending && frameVideoUrl && (
+              <div style={{display:'flex', gap:'6px', flexWrap:'wrap', marginTop:'8px'}}>
+                <a
+                  className="btn btn-ghost btn-sm"
+                  href={frameVideoUrl}
+                  download={frameVideo?.filename || 'video.mp4'}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  ⬇️ 下载本镜头视频
+                </a>
+                {/* 修复问题5：若只有 source_url（云端），额外提示链接可能有时效 */}
+                {!frameVideo?.local_url && frameVideo?.source_url && (
+                  <span style={{fontSize:'11px', color:'var(--muted)', alignSelf:'center'}}>
+                    （云端链接，注意时效）
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StoryboardPage({
+  project,
+  apiKey,
+  videoApiKey,
+  videoApiEndpoint,
+  videoStatusEndpoint,
+  seedanceModelId,
+  wanModelId,
+  toast,
+  onUpdated
+}) {
+  const [loading, setLoading] = useState(false);
+  const [storyboard, setStoryboard] = useState(project?.storyboard || null);
+  const [regenLoading, setRegenLoading] = useState({});
+  const [images, setImages] = useState({ characters: {}, scenes: {} });
+  const [filterChapter, setFilterChapter] = useState('');
+  const [videoModel, setVideoModel] = useState(project?.video_model || project?.storyboard?.video_model || 'seedance2.0');
+  const [outputAspect, setOutputAspect] = useState(
+    normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
+  );
+  const [savingVideoModel, setSavingVideoModel] = useState(false);
+
+  // 修复问题6：videoResults 单一数据源，只通过 loadVideoResults() 维护
+  // 不再从 project.video_results 赋值，避免双数据源竞争
+  const [videoResults, setVideoResults] = useState([]);
+  const [videoGenerating, setVideoGenerating] = useState({});
+
+  const [templates, setTemplates] = useState([]);
+  const [selectedTemplate, setSelectedTemplate] = useState('仿真人写实');
+  const [templateContent, setTemplateContent] = useState('');
+  const [editingTemplate, setEditingTemplate] = useState(false);
+  const [templateTab, setTemplateTab] = useState('select');
+
+  const [globalBase, setGlobalBase] = useState('');
+  const [extractingBase, setExtractingBase] = useState(false);
+  const [baseEditing, setBaseEditing] = useState(false);
+
+  useEffect(() => {
+    if (project?.storyboard) {
+      setStoryboard(project.storyboard);
+      if (project.storyboard.global_base) setGlobalBase(project.storyboard.global_base);
+      if (project.storyboard.template_name) setSelectedTemplate(project.storyboard.template_name);
+    }
+    // 修复问题6：project 更新时只更新模型/画幅配置，不直接覆盖 videoResults
+    setVideoModel(project?.video_model || project?.storyboard?.video_model || 'seedance2.0');
+    setOutputAspect(
+      normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
+    );
+    if (project) {
+      loadImages();
+      loadVideoResults();  // 唯一数据源：始终从接口拉取
+    }
+    loadTemplates();
+  }, [project]);
+
+  useEffect(() => {
+    if (project?.storyboard_settings?.global_base && !globalBase) {
+      setGlobalBase(project.storyboard_settings.global_base);
+    }
+  }, [project]);
+
+  async function loadTemplates() {
+    try {
+      const res = await fetch(`${API}/api/templates`);
+      const data = await res.json();
+      setTemplates(data.templates || []);
+    } catch(e) {}
+  }
+
+  async function loadTemplateContent(name) {
+    try {
+      const res = await fetch(`${API}/api/templates/${encodeURIComponent(name)}`);
+      const data = await res.json();
+      setTemplateContent(data.content || '');
+    } catch(e) {}
+  }
+
+  async function saveTemplateContent() {
+    try {
+      await fetch(`${API}/api/templates/${encodeURIComponent(selectedTemplate)}`, {
+        method: 'PUT',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({content: templateContent})
+      });
+      toast('模板已保存', 'success');
+      setEditingTemplate(false);
+    } catch(e) {
+      toast('保存失败', 'error');
+    }
+  }
+
+  async function loadImages() {
+    try {
+      const res = await fetch(`${API}/api/images/${project.id}`);
+      setImages(await res.json());
+    } catch(e) {}
+  }
+
+  // 修复问题6：loadVideoResults 是 videoResults 的唯一更新入口
+  async function loadVideoResults() {
+    if (!project?.id) return;
+    try {
+      const res = await fetch(`${API}/api/videos/${project.id}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setVideoResults(data.videos || []);
+    } catch (_) {}
+  }
+
+  async function extractGlobalBase() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    setExtractingBase(true);
+    try {
+      const res = await fetch(`${API}/api/storyboard/extract-global-base`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ project_id: project.id, api_key: apiKey })
+      });
+      const data = await res.json();
+      setGlobalBase(data.global_base || '');
+      toast('全局基底已提取', 'success');
+    } catch(e) {
+      toast('提取失败', 'error');
+    }
+    setExtractingBase(false);
+  }
+
+  async function generate() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!project?.story) return toast('请先生成剧本', 'error');
+    if (!globalBase) return toast('请先提取或填写全局基底', 'error');
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/api/storyboard/generate`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          project_id: project.id,
+          api_key: apiKey,
+          template_name: selectedTemplate,
+          global_base: globalBase,
+          output_aspect: outputAspect,
+        })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      setStoryboard(data);
+      toast(`分镜生成完成！共 ${data.total_frames} 格`, 'success');
+      onUpdated && onUpdated();
+    } catch(e) {
+      toast('生成失败：' + e.message, 'error');
+    }
+    setLoading(false);
+  }
+
+  async function regenFrame(frameId) {
+    if (!apiKey) return;
+    setRegenLoading(r => ({...r, [frameId]: true}));
+    try {
+      const res = await fetch(`${API}/api/storyboard/regenerate-frame-v2`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          project_id: project.id,
+          frame_id: frameId,
+          api_key: apiKey,
+          template_name: selectedTemplate,
+          global_base: globalBase,
+          output_aspect: outputAspect,
+        })
+      });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      setStoryboard(prev => {
+        const next = JSON.parse(JSON.stringify(prev));
+        const frame = next.frames.find(f => f.id === frameId);
+        if (frame) frame.video_prompt = data.video_prompt;
+        return next;
+      });
+      toast('提示词已更新', 'success');
+    } catch(e) {
+      toast('重新生成失败', 'error');
+    }
+    setRegenLoading(r => ({...r, [frameId]: false}));
+  }
+
+  async function saveVideoModel(nextModel) {
+    if (!project?.id) return;
+    setSavingVideoModel(true);
+    try {
+      const res = await fetch(`${API}/api/video-model-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, video_model: nextModel, output_aspect: outputAspect })
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) throw new Error(data.detail || '保存失败');
+      setVideoModel(data.video_model || nextModel);
+      setOutputAspect(normalizeOutputAspect(data.output_aspect || outputAspect));
+      toast('视频模型已切换', 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast('切换失败：' + e.message, 'error');
+    }
+    setSavingVideoModel(false);
+  }
+
+  async function saveOutputAspect(nextAspect) {
+    if (!project?.id) return;
+    setSavingVideoModel(true);
+    try {
+      const currentModel = videoModel || 'seedance2.0';
+      const res = await fetch(`${API}/api/video-model-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, video_model: currentModel, output_aspect: nextAspect })
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) throw new Error(data.detail || '保存失败');
+      const normalizedAspect = normalizeOutputAspect(data.output_aspect || nextAspect);
+      setOutputAspect(normalizedAspect);
+      if (storyboard) {
+        setStoryboard(prev => prev ? { ...prev, output_aspect: normalizedAspect } : prev);
+      }
+      toast('输出画幅已切换', 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast('切换失败：' + e.message, 'error');
+    }
+    setSavingVideoModel(false);
+  }
+
+  async function generateVideoForFrame(frameId) {
+    if (!project?.id) return;
+    if (!videoApiKey) return toast('请先在 API 配置中心填写视频 API Key', 'error');
+    if (!videoApiEndpoint) return toast('请先填写视频提交接口 URL', 'error');
+
+    const activeVideoModel = videoModel || 'seedance2.0';
+    const modelId = activeVideoModel === 'wan2.2'
+      ? (wanModelId || '')
+      : (seedanceModelId || '');
+
+    setVideoGenerating(s => ({ ...s, [frameId]: true }));
+    try {
+      const res = await fetch(`${API}/api/videos/generate-frame`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          frame_id: frameId,
+          video_api_key: videoApiKey,
+          video_endpoint: videoApiEndpoint,
+          video_status_endpoint: videoStatusEndpoint || '',
+          video_model_id: modelId,
+          status_method: 'GET',
+          auto_download: true
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+
+      // 修复问题1：后端返回 pending 时不当成错误，友好提示
+      if (data.pending) {
+        toast(data.message || '任务已提交，请稍后查看视频结果', 'info');
+        await loadVideoResults();   // 刷新列表，显示 pending 记录
+        onUpdated && onUpdated();
+        return;
+      }
+
+      if (!res.ok) throw new Error(data.detail || '生成失败');
+
+      // 修复问题3：下载失败时后端不报错，这里检查 download_error
+      if (data.video?.download_error) {
+        toast(`视频已生成，但本地下载失败（${data.video.download_error}），可通过云端链接播放`, 'info');
+      } else {
+        toast('视频生成成功，已自动下载并回填预览', 'success');
+      }
+
+      await loadVideoResults();   // 修复问题6：刷新唯一数据源
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast('生视频失败：' + (e.message || e), 'error');
+    }
+    setVideoGenerating(s => ({ ...s, [frameId]: false }));
+  }
+
+  const frames = storyboard?.frames || [];
+  const imageLocks = project?.image_locks || { characters: {}, scenes: {} };
+  const activeVideoModel = videoModel || project?.video_model || storyboard?.video_model || 'seedance2.0';
+  const activeVideoModelMeta = VIDEO_MODEL_OPTIONS.find(m => m.value === activeVideoModel) || VIDEO_MODEL_OPTIONS[0];
+  const activeOutputAspect = normalizeOutputAspect(outputAspect || project?.storyboard_settings?.output_aspect || storyboard?.output_aspect || '16:9');
+  const activeOutputAspectMeta = getAspectMeta(activeOutputAspect);
+  const chapters = [...new Set(frames.map(f => f.chapter))];
+  const filteredFrames = filterChapter ? frames.filter(f => f.chapter === filterChapter) : frames;
+
+  // 修复问题4：frameVideoMap 从 videoResults（单一数据源）构建
+  // forEach 时 videoResults 已是 insert(0,...) 头插顺序（最新在前）
+  // 第一次遇到某 frame_id 即为最新记录，后续跳过
+  const frameVideoMap = useMemo(() => {
+    const map = {};
+    (videoResults || []).forEach(item => {
+      const fid = String(item?.frame_id || '').trim();
+      if (!fid) return;
+      if (!map[fid]) map[fid] = item;   // 保留最新（最先遍历到）的一条
+    });
+    return map;
+  }, [videoResults]);
+
+  return (
+    <div>
+      <div className="section-header">
+        <h2>🎬 分镜生成</h2>
+        <div className="section-divider" />
+        {storyboard && <span className="status-badge status-done">✓ {storyboard.total_frames} 格分镜</span>}
+      </div>
+
+      {/* STEP 1：模板 */}
+      <div className="card">
+        <div className="card-header"><span className="step-num">1</span>提示词风格模板</div>
+        <div className="card-body">
+          <div className="tabs" style={{marginBottom:'12px'}}>
+            <button className={`tab ${templateTab==='select'?'active':''}`} onClick={() => setTemplateTab('select')}>选择模板</button>
+            <button className={`tab ${templateTab==='edit'?'active':''}`} onClick={() => { setTemplateTab('edit'); loadTemplateContent(selectedTemplate); }}>查看/编辑</button>
+          </div>
+
+          {templateTab === 'select' && (
+            <div>
+              <div style={{display:'flex', gap:'8px', flexWrap:'wrap', marginBottom:'8px'}}>
+                {templates.map(t => (
+                  <button
+                    key={t.name}
+                    className={`btn btn-sm ${selectedTemplate===t.name ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setSelectedTemplate(t.name)}
+                  >{t.name}</button>
+                ))}
+              </div>
+              <div style={{fontSize:'12px', color:'var(--muted)'}}>
+                当前选择：<strong>{selectedTemplate}</strong>
+                · AI 生成分镜提示词时将严格遵守此模板的写作规则
+              </div>
+            </div>
+          )}
+
+          {templateTab === 'edit' && (
+            <div>
+              <div style={{display:'flex', gap:'8px', marginBottom:'8px'}}>
+                <span style={{fontSize:'12px', color:'var(--muted)', flex:1}}>
+                  编辑「{selectedTemplate}」模板规则，保存后立即生效
+                </span>
+                {editingTemplate
+                  ? <>
+                      <button className="btn btn-primary btn-sm" onClick={saveTemplateContent}>💾 保存</button>
+                      <button className="btn btn-ghost btn-sm" onClick={() => setEditingTemplate(false)}>取消</button>
+                    </>
+                  : <button className="btn btn-ghost btn-sm" onClick={() => setEditingTemplate(true)}>✏️ 编辑</button>
+                }
+              </div>
+              <textarea
+                value={templateContent}
+                onChange={e => setTemplateContent(e.target.value)}
+                readOnly={!editingTemplate}
+                style={{
+                  width:'100%', minHeight:'260px',
+                  fontFamily:'JetBrains Mono, monospace', fontSize:'12px',
+                  border:'1px solid var(--border)', borderRadius:'6px',
+                  padding:'12px', background: editingTemplate ? 'white' : 'var(--paper2)',
+                  resize:'vertical', lineHeight:'1.7'
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* STEP 2：全局基底 */}
+      <div className="card">
+        <div className="card-header"><span className="step-num">2</span>全局基底</div>
+        <div className="card-body">
+          <p style={{fontSize:'13px', color:'var(--muted)', marginBottom:'12px'}}>
+            所有镜头共享的环境基底（时代背景、气候、光线基调、色调风格），放最前面一次，各镜头不重复描述。
+          </p>
+          <div style={{display:'flex', gap:'8px', marginBottom:'10px'}}>
+            <button className="btn btn-ghost btn-sm" onClick={extractGlobalBase} disabled={extractingBase || !project?.story}>
+              {extractingBase ? '⏳ 提取中...' : '🤖 AI 自动提取'}
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setBaseEditing(e => !e)}>
+              {baseEditing ? '完成编辑' : '✏️ 手动编辑'}
+            </button>
+          </div>
+          {extractingBase && <div className="loading-bar" />}
+          <textarea
+            value={globalBase}
+            onChange={e => setGlobalBase(e.target.value)}
+            readOnly={!baseEditing && !extractingBase}
+            placeholder="点击「AI 自动提取」或手动填写全局基底描述..."
+            style={{
+              width:'100%', minHeight:'80px',
+              fontFamily:'Noto Sans SC, sans-serif', fontSize:'13px',
+              border:'1px solid var(--border)', borderRadius:'6px',
+              padding:'10px 12px',
+              background: baseEditing ? 'white' : 'var(--paper2)',
+              resize:'vertical', lineHeight:'1.8'
+            }}
+          />
+        </div>
+      </div>
+
+      {/* STEP 3：生成分镜 */}
+      <div className="card">
+        <div className="card-header"><span className="step-num">3</span>生成分镜</div>
+        <div className="card-body">
+          <p style={{fontSize:'13px', color:'var(--muted)', marginBottom:'12px'}}>
+            按照所选模板规则，结合全局基底，为每个关键剧情节点生成中文导演语言的视频提示词。
+          </p>
+          <div className="model-config-hint" style={{marginBottom:'10px'}}>
+            <div className="left">
+              <span>🎞️</span>
+              <span>当前视频模型：{activeVideoModelMeta.label} · 输出画幅：{activeOutputAspectMeta.label}</span>
+            </div>
+            <div style={{display:'flex', gap:'8px', flexWrap:'wrap', justifyContent:'flex-end'}}>
+              <select
+                value={activeVideoModel}
+                disabled={savingVideoModel}
+                onChange={e => saveVideoModel(e.target.value)}
+                style={{
+                  minWidth:'220px', background:'var(--paper2)',
+                  border:'1px solid var(--border)', color:'var(--ink)',
+                  borderRadius:'6px', padding:'6px 10px', fontSize:'12px'
+                }}
+              >
+                {VIDEO_MODEL_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+              <select
+                value={activeOutputAspect}
+                disabled={savingVideoModel}
+                onChange={e => saveOutputAspect(e.target.value)}
+                style={{
+                  minWidth:'140px', background:'var(--paper2)',
+                  border:'1px solid var(--border)', color:'var(--ink)',
+                  borderRadius:'6px', padding:'6px 10px', fontSize:'12px'
+                }}
+              >
+                {OUTPUT_ASPECT_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'10px'}}>
+            {activeVideoModelMeta.copyHint} 当前统一尺寸：{activeOutputAspectMeta.resolution}。
+          </div>
+          {loading && <div className="loading-bar" />}
+          <div style={{display:'flex', gap:'8px', flexWrap:'wrap'}}>
+            <button className="btn btn-primary" onClick={generate} disabled={loading || !project?.story}>
+              {loading ? '⏳ 生成中...' : '🎬 生成分镜'}
+            </button>
+            {storyboard && (
+              <button className="btn btn-ghost" onClick={generate} disabled={loading}>
+                🔄 重新生成全部
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* STEP 4：分镜结果 */}
+      <div className="card">
+        <div className="card-header">
+          <span className="step-num">4</span>
+          分镜结果
+          {storyboard && (
+            <span style={{marginLeft:'auto', fontSize:'12px', color:'#aaa', fontWeight:'normal'}}>
+              模板：{storyboard.template_name || selectedTemplate} · 模型：{activeVideoModelMeta.label} · 画幅：{activeOutputAspectMeta.label}
+            </span>
+          )}
+        </div>
+        <div className="card-body">
+          {!storyboard && (
+            <div style={{
+              padding:'14px', border:'1px dashed var(--border)',
+              borderRadius:'8px', background:'var(--paper2)',
+              fontSize:'13px', color:'var(--muted)'
+            }}>
+              还没有分镜结果。点击上方「生成分镜」后，这里会展示每格结果，并可直接在卡片内生成与预览视频。
+            </div>
+          )}
+
+          {storyboard && (
+            <>
+              <div style={{
+                display:'flex', alignItems:'center', justifyContent:'space-between',
+                gap:'8px', flexWrap:'wrap', marginBottom:'12px'
+              }}>
+                <div style={{fontSize:'12px', color:'var(--muted)'}}>
+                  共 {storyboard.total_frames || 0} 格，当前显示 {filteredFrames.length} 格
+                </div>
+              </div>
+
+              {storyboard.global_base && (
+                <div style={{
+                  background:'var(--paper2)', borderRadius:'6px', padding:'10px 14px',
+                  marginBottom:'16px', borderLeft:'3px solid var(--gold)',
+                  fontSize:'12px', color:'#444', lineHeight:'1.8'
+                }}>
+                  <div style={{fontSize:'10px', color:'var(--muted)', marginBottom:'4px', fontWeight:600, letterSpacing:'1px'}}>
+                    全局基底
+                  </div>
+                  {storyboard.global_base}
+                </div>
+              )}
+
+              {chapters.length > 1 && (
+                <div className="filter-bar">
+                  <span style={{fontSize:'12px', color:'var(--muted)'}}>筛选章节：</span>
+                  <button className={`btn btn-sm ${!filterChapter ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setFilterChapter('')}>全部</button>
+                  {chapters.map(ch => (
+                    <button
+                      key={ch}
+                      className={`btn btn-sm ${filterChapter===ch ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setFilterChapter(ch)}
+                    >{ch}</button>
+                  ))}
+                </div>
+              )}
+
+              {filteredFrames.length === 0 && (
+                <div style={{
+                  padding:'14px', border:'1px solid #ffd89b',
+                  borderRadius:'8px', background:'#fff6e6',
+                  fontSize:'13px', color:'#7a5a00'
+                }}>
+                  分镜已生成但当前没有可展示的卡片。可能是筛选条件导致，建议点击「重新生成全部」再试。
+                </div>
+              )}
+
+              {filteredFrames.length > 0 && (
+                <div className="storyboard-grid">
+                  {filteredFrames.map(frame => (
+                    <FrameCard
+                      key={frame.id}
+                      frame={frame}
+                      images={images}
+                      assets={project?.assets}
+                      imageLocks={imageLocks}
+                      onRegen={regenFrame}
+                      regenLoading={regenLoading}
+                      toast={toast}
+                      videoModel={activeVideoModel}
+                      outputAspect={activeOutputAspect}
+                      frameVideo={frameVideoMap[frame.id] || null}
+                      onGenerateVideo={generateVideoForFrame}
+                      generatingVideo={!!videoGenerating[frame.id]}
+                      videoGenEnabled={!!videoApiKey && !!videoApiEndpoint}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+// ─────────────────────────────────────────────────────
+// APP ROOT
+// ─────────────────────────────────────────────────────
+function App() {
+  const [page, setPage] = useState('story');
+  const [projects, setProjects] = useState([]);
+  const [currentProjectMeta, setCurrentProjectMeta] = useState(null);
+  const [projectData, setProjectData] = useState(null);
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem('manga_api_key') || '');
+  const [imgApiKey, setImgApiKey] = useState(() => localStorage.getItem('manga_img_api_key') || '');
+  const [videoApiKey, setVideoApiKey] = useState(() => localStorage.getItem('manga_video_api_key') || '');
+  const [videoApiEndpoint, setVideoApiEndpoint] = useState(() => localStorage.getItem('manga_video_api_endpoint') || '');
+  const [videoStatusEndpoint, setVideoStatusEndpoint] = useState(() => localStorage.getItem('manga_video_status_endpoint') || '');
+  const [seedanceModelId, setSeedanceModelId] = useState(() => localStorage.getItem('manga_video_seedance_model_id') || '');
+  const [wanModelId, setWanModelId] = useState(() => localStorage.getItem('manga_video_wan_model_id') || '');
+  const [showNewProject, setShowNewProject] = useState(false);
+  const [showUploadScript, setShowUploadScript] = useState(false);
+  const [showApiSettings, setShowApiSettings] = useState(false);
+  const { toasts, show: toast } = useToast();
+
+  useEffect(() => { loadProjects(); }, []);
+  useEffect(() => {
+    if (currentProjectMeta) loadProjectData(currentProjectMeta.id);
+  }, [currentProjectMeta]);
+  useEffect(() => {
+    localStorage.setItem('manga_api_key', apiKey);
+  }, [apiKey]);
+  useEffect(() => {
+    localStorage.setItem('manga_img_api_key', imgApiKey);
+  }, [imgApiKey]);
+  useEffect(() => {
+    localStorage.setItem('manga_video_api_key', videoApiKey);
+  }, [videoApiKey]);
+  useEffect(() => {
+    localStorage.setItem('manga_video_api_endpoint', videoApiEndpoint);
+  }, [videoApiEndpoint]);
+  useEffect(() => {
+    localStorage.setItem('manga_video_status_endpoint', videoStatusEndpoint);
+  }, [videoStatusEndpoint]);
+  useEffect(() => {
+    localStorage.setItem('manga_video_seedance_model_id', seedanceModelId);
+  }, [seedanceModelId]);
+  useEffect(() => {
+    localStorage.setItem('manga_video_wan_model_id', wanModelId);
+  }, [wanModelId]);
+
+  async function loadProjects() {
+    try {
+      const res = await fetch(`${API}/api/projects`);
+      const data = await res.json();
+      setProjects(data.projects || []);
+    } catch(e) {}
+  }
+
+  async function loadProjectData(id) {
+    try {
+      const res = await fetch(`${API}/api/projects/${id}`);
+      const data = await res.json();
+      setProjectData(data);
+    } catch(e) {}
+  }
+
+  function handleProjectCreated(meta, jumpTo) {
+    setProjects(p => [...p, meta]);
+    setCurrentProjectMeta(meta);
+    setProjectData(null);
+    if (jumpTo) setPage(jumpTo);
+    toast('项目已创建', 'success');
+  }
+
+  // Refresh project data after mutations
+  const refreshProject = useCallback(() => {
+    if (currentProjectMeta) loadProjectData(currentProjectMeta.id);
+  }, [currentProjectMeta]);
+
+  const PAGE_TITLES = {
+    story: '剧本创作',
+    assets: '素材提取 & 提示词',
+    storyboard: '分镜生成',
+  };
+
+  // 合并 meta 和 data，确保 id 始终存在
+  const mergedProject = currentProjectMeta
+    ? { ...currentProjectMeta, ...(projectData || {}) }
+    : null;
+
+  const commonProps = {
+    project: mergedProject,
+    apiKey,
+    toast,
+  };
+
+  return (
+    <>
+      <Sidebar
+        page={page}
+        setPage={setPage}
+        projects={projects}
+        currentProject={currentProjectMeta}
+        setCurrentProject={meta => { setCurrentProjectMeta(meta); setProjectData(null); }}
+        onNewProject={() => setShowNewProject(true)}
+        onUploadScript={() => setShowUploadScript(true)}
+      />
+      <div className="main">
+        <div className="topbar">
+          <div>
+            <div className="topbar-title">{PAGE_TITLES[page]}</div>
+            {currentProjectMeta && (
+              <div className="topbar-subtitle">
+                项目：{currentProjectMeta.name} · {currentProjectMeta.id}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="apikey-bar">
+          <span className={`api-chip ${apiKey ? 'ready' : ''}`}>
+            <b>文本模型</b> {apiKey ? '已配置' : '未配置'}
+          </span>
+          <span className={`api-chip ${imgApiKey ? 'ready' : ''}`}>
+            <b>图片模型</b> {imgApiKey ? '已配置' : '未配置'}
+          </span>
+          <span className={`api-chip ${videoApiKey && videoApiEndpoint ? 'ready' : ''}`}>
+            <b>视频模型</b> {videoApiKey && videoApiEndpoint ? '已配置' : '未配置'}
+          </span>
+          <div className="apikey-actions">
+            <span className="api-legend">配置一次，三页共用</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => setShowApiSettings(true)}>
+              API 配置中心
+            </button>
+          </div>
+        </div>
+        <MobileProjectBar
+          projects={projects}
+          currentProject={currentProjectMeta}
+          setCurrentProject={meta => { setCurrentProjectMeta(meta); setProjectData(null); }}
+          onNewProject={() => setShowNewProject(true)}
+          onUploadScript={() => setShowUploadScript(true)}
+        />
+        <div className="content">
+          {!currentProjectMeta ? (
+            <div className="empty-state" style={{paddingTop:'120px'}}>
+              <div className="empty-icon">📁</div>
+              <h3>先选择或新建一个项目</h3>
+              <p style={{marginBottom:'20px'}}>所有创作内容将按项目保存在本地</p>
+              <button className="btn btn-primary" onClick={() => setShowNewProject(true)}>＋ 新建项目</button>
+            </div>
+          ) : (
+            <>
+              {page === 'story' && <StoryPage {...commonProps} onUpdated={refreshProject} />}
+              {page === 'assets' && (
+                <AssetsPage
+                  {...commonProps}
+                  imgApiKey={imgApiKey}
+                  onOpenApiSettings={() => setShowApiSettings(true)}
+                  onUpdated={refreshProject}
+                />
+              )}
+              {page === 'storyboard' && (
+                <StoryboardPage
+                  {...commonProps}
+                  videoApiKey={videoApiKey}
+                  videoApiEndpoint={videoApiEndpoint}
+                  videoStatusEndpoint={videoStatusEndpoint}
+                  seedanceModelId={seedanceModelId}
+                  wanModelId={wanModelId}
+                  onUpdated={refreshProject}
+                />
+              )}
+            </>
+          )}
+        </div>
+      </div>
+      <MobileNav page={page} setPage={setPage} />
+      {showNewProject && (
+        <NewProjectModal
+          onClose={() => setShowNewProject(false)}
+          onCreate={handleProjectCreated}
+        />
+      )}
+      {showUploadScript && (
+        <UploadScriptModal
+          onClose={() => setShowUploadScript(false)}
+          onCreate={meta => handleProjectCreated(meta, 'assets')}
+          apiKey={apiKey}
+          toast={toast}
+        />
+      )}
+      {showApiSettings && (
+        <ApiSettingsModal
+          onClose={() => setShowApiSettings(false)}
+          textApiKey={apiKey}
+          setTextApiKey={setApiKey}
+          imageApiKey={imgApiKey}
+          setImageApiKey={setImgApiKey}
+          videoApiKey={videoApiKey}
+          setVideoApiKey={setVideoApiKey}
+          videoApiEndpoint={videoApiEndpoint}
+          setVideoApiEndpoint={setVideoApiEndpoint}
+          videoStatusEndpoint={videoStatusEndpoint}
+          setVideoStatusEndpoint={setVideoStatusEndpoint}
+          seedanceModelId={seedanceModelId}
+          setSeedanceModelId={setSeedanceModelId}
+          wanModelId={wanModelId}
+          setWanModelId={setWanModelId}
+        />
+      )}
+      <Toasts toasts={toasts} />
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
