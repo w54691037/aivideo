@@ -1,5 +1,28 @@
 import json
-from modules.ai_client import chat, clean_json
+from pydantic import BaseModel
+from typing import Dict, Optional
+from modules.ai_client import chat, clean_json, chat_structured
+
+# ── Pydantic 模型 ──
+
+class CharacterViews(BaseModel):
+    front: str
+    side: str
+    back: str
+
+class CharacterPromptOutput(BaseModel):
+    character_id: str
+    base_description: str
+    views: CharacterViews
+    style_tags: str
+
+class ScenePromptOutput(BaseModel):
+    scene_id: str
+    prompt: str
+    negative_prompt: str
+    composition_note: str
+
+# ── 系统提示 ──
 
 PROMPT_SYSTEM = """你是专业的AI绘图提示词工程师，精通即梦(Dreamina)平台的提示词写法。
 输出必须是合法JSON，不包含任何其他内容。
@@ -48,6 +71,9 @@ SCENE_PROMPT_TEMPLATE = """为以下漫画场景生成即梦平台的文生图�
 
 
 async def generate_image_prompts(assets: dict, api_key: str, image_style: str = "", provider: str = None, model_name: str = None) -> dict:
+    import logging
+    logger = logging.getLogger(__name__)
+
     char_prompts = []
     for char in assets.get("characters", []):
         prompt_text = CHARACTER_PROMPT_TEMPLATE.format(
@@ -55,9 +81,17 @@ async def generate_image_prompts(assets: dict, api_key: str, image_style: str = 
             personality=char["personality"], role=char["role"],
             char_id=char["id"], style=image_style or "none"
         )
-        # 修复点：确保参数唯一且缩进正确
-        text = await chat(api_key, PROMPT_SYSTEM, prompt_text, max_tokens=1500, provider=provider, model_name=model_name)
-        char_prompts.append(json.loads(clean_json(text)))
+        try:
+            structured = await chat_structured(
+                api_key, PROMPT_SYSTEM, prompt_text,
+                response_model=CharacterPromptOutput,
+                max_tokens=1500, provider=provider, model_name=model_name,
+            )
+            char_prompts.append(structured.model_dump())
+        except Exception as e:
+            logger.warning(f"角色 {char['id']} 结构化提示词生成失败，回退到普通解析: {e}")
+            text = await chat(api_key, PROMPT_SYSTEM, prompt_text, max_tokens=1500, provider=provider, model_name=model_name)
+            char_prompts.append(json.loads(clean_json(text)))
 
     scene_prompts = []
     for scene in assets.get("scenes", []):
@@ -66,9 +100,17 @@ async def generate_image_prompts(assets: dict, api_key: str, image_style: str = 
             mood=scene["mood"], type=scene["type"],
             scene_id=scene["id"], style=image_style or "none"
         )
-        # 修复点：确保参数唯一且缩进正确
-        text = await chat(api_key, PROMPT_SYSTEM, prompt_text, max_tokens=1000, provider=provider, model_name=model_name)
-        scene_prompts.append(json.loads(clean_json(text)))
+        try:
+            structured = await chat_structured(
+                api_key, PROMPT_SYSTEM, prompt_text,
+                response_model=ScenePromptOutput,
+                max_tokens=1000, provider=provider, model_name=model_name,
+            )
+            scene_prompts.append(structured.model_dump())
+        except Exception as e:
+            logger.warning(f"场景 {scene['id']} 结构化提示词生成失败，回退到普通解析: {e}")
+            text = await chat(api_key, PROMPT_SYSTEM, prompt_text, max_tokens=1000, provider=provider, model_name=model_name)
+            scene_prompts.append(json.loads(clean_json(text)))
 
     return {"characters": char_prompts, "scenes": scene_prompts}
 

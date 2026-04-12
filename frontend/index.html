@@ -1265,6 +1265,194 @@ body {
   padding: 1px;
   line-height: 1.3;
 }
+
+/* ── Pipeline Navigation ── */
+.pipeline-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-bottom: 24px;
+  padding: 16px;
+  background: var(--paper);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.pipeline-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 16px;
+  min-width: 100px;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  background: white;
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s;
+  position: relative;
+}
+.pipeline-stage:hover {
+  border-color: var(--gold);
+  background: var(--paper2);
+}
+.pipeline-stage.active {
+  border-color: var(--red);
+  background: var(--paper2);
+  font-weight: 600;
+}
+.pipeline-stage.completed {
+  border-color: var(--green);
+  color: var(--green);
+}
+.pipeline-stage.running {
+  border-color: var(--orange);
+  color: var(--orange);
+  animation: pulse 1.5s infinite;
+}
+.pipeline-stage.pending {
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 0.7;
+}
+@keyframes pulse {
+  0% { opacity: 1; }
+  50% { opacity: 0.6; }
+  100% { opacity: 1; }
+}
+.pipeline-stage-icon {
+  font-size: 20px;
+  margin-bottom: 6px;
+}
+.pipeline-stage-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+.pipeline-stage-status {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+.pipeline-connector {
+  display: flex;
+  align-items: center;
+  margin: 0 8px;
+  position: relative;
+}
+.pipeline-line {
+  width: 40px;
+  height: 2px;
+  background: var(--border);
+}
+.pipeline-arrow {
+  margin-left: -12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+@media (max-width: 768px) {
+  .pipeline-nav {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pipeline-stage {
+    min-width: 80px;
+    padding: 8px 12px;
+  }
+  .pipeline-connector {
+    display: none;
+  }
+}
+
+/* ── Text Import Page ── */
+.upload-zone {
+  border: 2px dashed var(--border);
+  border-radius: 12px;
+  padding: 40px 20px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.2s;
+  background: var(--paper2);
+}
+.upload-zone:hover {
+  border-color: var(--gold);
+}
+.upload-icon {
+  font-size: 48px;
+  margin-bottom: 16px;
+}
+.upload-zone h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+.upload-zone p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.loading-spinner {
+  margin-top: 16px;
+  color: var(--orange);
+}
+.story-preview {
+  padding: 16px;
+  background: var(--paper);
+  border-radius: 8px;
+}
+
+/* ── Video Page ── */
+.videos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+.video-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: white;
+}
+.video-thumb {
+  aspect-ratio: 16/9;
+  background: var(--paper2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.video-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.video-placeholder {
+  font-size: 48px;
+  opacity: 0.5;
+}
+.video-info {
+  padding: 12px;
+}
+.video-info h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.video-info p {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.text-warning {
+  color: var(--orange);
+}
 </style>
 </head>
 <body>
@@ -1351,6 +1539,159 @@ async function toDataUriFromUrl(url) {
   return dataUri;
 }
 
+// ── Streaming Hooks ──
+function useStoryStream(callbacks = {}) {
+  const esRef = React.useRef(null);
+
+  function startStoryStream(params) {
+    if (esRef.current) esRef.current.close();
+    const qs = new URLSearchParams({
+      project_id: params.project_id,
+      genre: params.genre,
+      theme: params.theme,
+      outline: params.outline,
+      chapters: String(params.chapters || 3),
+      total_chapters: String(params.total_chapters || 20),
+      api_key: params.api_key,
+    });
+    const es = new EventSource(`${API}/api/story/generate-stream?${qs}`);
+    esRef.current = es;
+
+    es.onmessage = (e) => {
+      let data;
+      try { data = JSON.parse(e.data); } catch (_) { return; }
+      switch (data.type) {
+        case 'chapter_start':
+          callbacks.onChapterStart && callbacks.onChapterStart(data.index);
+          break;
+        case 'chunk':
+          callbacks.onChunk && callbacks.onChunk(data.text);
+          break;
+        case 'chapter_done':
+          callbacks.onChapterDone && callbacks.onChapterDone(data.chapter);
+          break;
+        case 'done':
+          callbacks.onDone && callbacks.onDone(data.story);
+          es.close();
+          break;
+        case 'error':
+          callbacks.onError && callbacks.onError(data.message || '生成失败');
+          es.close();
+          break;
+        default:
+          break;
+      }
+    };
+
+    es.onerror = () => {
+      callbacks.onError && callbacks.onError('SSE 连接异常，请重试');
+      es.close();
+    };
+  }
+
+  function cancelStoryStream() {
+    esRef.current && esRef.current.close();
+    esRef.current = null;
+  }
+
+  React.useEffect(() => () => cancelStoryStream(), []);
+  return { startStoryStream, cancelStoryStream };
+}
+
+function useTaskProgress() {
+  const esMapRef = React.useRef({});
+
+  function subscribeTask(taskId, { onProgress, onDone, onFailed } = {}) {
+    if (!taskId) return () => {};
+    if (esMapRef.current[taskId]) esMapRef.current[taskId].close();
+
+    const es = new EventSource(`${API}/api/tasks/${taskId}/stream`);
+    esMapRef.current[taskId] = es;
+
+    es.onmessage = (e) => {
+      let data;
+      try { data = JSON.parse(e.data); } catch (_) { return; }
+      onProgress && onProgress(data);
+      if (data.status === 'done') {
+        onDone && onDone(data);
+        es.close();
+        delete esMapRef.current[taskId];
+      } else if (data.status === 'failed') {
+        onFailed && onFailed(data);
+        es.close();
+        delete esMapRef.current[taskId];
+      }
+    };
+
+    es.onerror = () => {
+      onFailed && onFailed({ status: 'failed', error: 'SSE 连接异常' });
+      es.close();
+      delete esMapRef.current[taskId];
+    };
+
+    return () => {
+      es.close();
+      delete esMapRef.current[taskId];
+    };
+  }
+
+  React.useEffect(() => () => {
+    Object.values(esMapRef.current).forEach(es => es.close());
+  }, []);
+
+  return { subscribeTask };
+}
+
+function useVideoPoll() {
+  const timersRef = React.useRef({});
+
+  function startVideoPoll(taskId, callbacks = {}, intervalMs = 5000) {
+    if (!taskId) return () => {};
+    if (timersRef.current[taskId]) clearInterval(timersRef.current[taskId]);
+
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`${API}/api/videos/poll/${taskId}`);
+        if (!res.ok) {
+          clearInterval(timer);
+          delete timersRef.current[taskId];
+          callbacks.onFailed && callbacks.onFailed({ status: 'failed', error: '任务不存在或已过期' });
+          return;
+        }
+        const data = await res.json();
+        const status = data.status;
+        const record = data.record;
+
+        if (status === 'done') {
+          clearInterval(timer);
+          delete timersRef.current[taskId];
+          callbacks.onDone && callbacks.onDone(record);
+        } else if (status === 'failed' || status === 'timeout') {
+          clearInterval(timer);
+          delete timersRef.current[taskId];
+          callbacks.onFailed && callbacks.onFailed(record || { status });
+        } else {
+          callbacks.onPolling && callbacks.onPolling(record);
+        }
+      } catch (_) {
+        // 网络异常时保留轮询，下一轮继续
+      }
+    }, intervalMs);
+
+    timersRef.current[taskId] = timer;
+    return () => {
+      clearInterval(timer);
+      delete timersRef.current[taskId];
+    };
+  }
+
+  React.useEffect(() => () => {
+    Object.values(timersRef.current).forEach(clearInterval);
+  }, []);
+
+  return { startVideoPoll };
+}
+
 // ── Utils ──
 function useToast() {
   const [toasts, setToasts] = useState([]);
@@ -1435,9 +1776,11 @@ function Toasts({ toasts }) {
 
 // ── Sidebar ──
 const NAV = [
+  { id: 'text-import', icon: '📄', label: '文本导入' },
   { id: 'story', icon: '📖', label: '剧本创作' },
   { id: 'assets', icon: '🎨', label: '素材提取' },
   { id: 'storyboard', icon: '🎬', label: '分镜生成' },
+  { id: 'video', icon: '🎥', label: '视频生成' },
 ];
 
 function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, onNewProject, onUploadScript }) {
@@ -1463,6 +1806,7 @@ function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, o
         <button className="btn-new-project" onClick={onNewProject}>＋ 新建项目</button>
         <button className="btn-upload-script" onClick={onUploadScript}>📄 上传剧本</button>
       </div>
+      {/* 导航已替换为顶部流水线视图
       <nav className="sidebar-nav">
         {NAV.map(n => (
           <button
@@ -1475,6 +1819,7 @@ function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, o
           </button>
         ))}
       </nav>
+      */}
     </div>
   );
 }
@@ -1570,18 +1915,18 @@ function ApiSettingsModal({
                 type="password"
                 value={videoApiKey}
                 onChange={e => setVideoApiKey(e.target.value)}
-                placeholder="输入视频模型 API Key"
+                placeholder="输入云视频服务 Token（CLOUD_VIDEO_API_TOKEN）"
               />
               <input
                 value={videoApiEndpoint}
                 onChange={e => setVideoApiEndpoint(e.target.value)}
-                placeholder="视频提交接口 URL（必填）"
+                placeholder="视频提交接口 URL（例如: http://服务器IP:8788/v1/videos/submit）"
                 style={{marginTop:'8px'}}
               />
               <input
                 value={videoStatusEndpoint}
                 onChange={e => setVideoStatusEndpoint(e.target.value)}
-                placeholder="视频状态接口 URL（可选，支持 {task_id}）"
+                placeholder="视频状态接口 URL（例如: http://服务器IP:8788/v1/videos/tasks/{task_id}）"
                 style={{marginTop:'8px'}}
               />
               <input
@@ -1869,6 +2214,8 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
   const [form, setForm] = useState({ genre: '玄幻', theme: '', outline: '', chapters: 3 });
   const [genLoading, setGenLoading] = useState(false);
   const [story, setStory] = useState(project?.story || null);
+  const [streamingChapter, setStreamingChapter] = useState(null);
+  const [streamBuffer, setStreamBuffer] = useState('');
   const [selectedChapter, setSelectedChapter] = useState(0);
   const [regenLoading, setRegenLoading] = useState({});
   const [regenInstModal, setRegenInstModal] = useState(null); // chapter_index or null
@@ -1877,7 +2224,49 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
   const [detectLoading, setDetectLoading] = useState(false);
   const [adaptLoading, setAdaptLoading] = useState({});  // {chapter_index: bool}
   const [adaptAllLoading, setAdaptAllLoading] = useState(false);
+  const [adaptProgress, setAdaptProgress] = useState('');
   const [chapterViewMode, setChapterViewMode] = useState('original'); // original | script
+  const adaptAllUnsubRef = useRef(null);
+
+  const { startStoryStream, cancelStoryStream } = useStoryStream({
+    onChapterStart: (index) => {
+      setStreamingChapter(index);
+      setStreamBuffer('');
+    },
+    onChunk: (text) => {
+      setStreamBuffer(prev => prev + text);
+    },
+    onChapterDone: (chapter) => {
+      setStory(prev => {
+        const next = prev ? { ...prev } : { title: '生成中', chapters: [] };
+        const chapters = [...(next.chapters || [])];
+        const idx = chapters.findIndex(c => c.index === chapter.index);
+        if (idx >= 0) chapters[idx] = chapter;
+        else chapters.push(chapter);
+        next.chapters = chapters.sort((a, b) => (a.index || 0) - (b.index || 0));
+        return next;
+      });
+      setStreamBuffer('');
+      setStreamingChapter(null);
+    },
+    onDone: (storyData) => {
+      setStory(storyData);
+      setStoryType(storyData?.story_type || null);
+      setSelectedChapter(0);
+      setGenLoading(false);
+      setStreamingChapter(null);
+      setStreamBuffer('');
+      toast('剧本生成完成！', 'success');
+      onUpdated && onUpdated();
+    },
+    onError: (msg) => {
+      setGenLoading(false);
+      setStreamingChapter(null);
+      toast('生成失败：' + msg, 'error');
+    },
+  });
+
+  const { subscribeTask } = useTaskProgress();
 
   useEffect(() => {
     if (project?.story) {
@@ -1885,6 +2274,14 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
       setStoryType(project.story.story_type || null);
     }
   }, [project]);
+
+  useEffect(() => {
+    return () => {
+      cancelStoryStream();
+      if (adaptAllUnsubRef.current) adaptAllUnsubRef.current();
+      adaptAllUnsubRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const ch = story?.chapters?.[selectedChapter];
@@ -1903,21 +2300,12 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
     if (!project?.id) return toast('请先创建/选择项目', 'error');
     if (!form.theme || !form.outline) return toast('请填写主题和大纲', 'error');
     setGenLoading(true);
-    try {
-      const res = await fetch(`${API}/api/story/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, project_id: project.id, api_key: apiKey })
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      setStory(data);
-      setStoryType(null);
-      setSelectedChapter(0);
-      toast('生成完成！', 'success');
-      onUpdated && onUpdated();
-    } catch(e) { toast('生成失败：' + e.message, 'error'); }
-    setGenLoading(false);
+    setStory(prev => prev ? { ...prev, chapters: [] } : { title: '生成中', chapters: [] });
+    setStoryType(null);
+    setSelectedChapter(0);
+    setStreamingChapter(null);
+    setStreamBuffer('');
+    startStoryStream({ ...form, project_id: project.id, api_key: apiKey });
   }
 
   // 单章重新生成
@@ -2000,18 +2388,47 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
   async function adaptAll() {
     if (!apiKey) return toast('请先填写 API Key', 'error');
     setAdaptAllLoading(true);
-    toast('已开始批量提炼，可继续浏览其他章节', 'info');
+    setAdaptProgress('');
     try {
       const res = await fetch(`${API}/api/story/adapt-all-chapters`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project_id: project.id, api_key: apiKey })
       });
-      if (!res.ok) throw new Error(await res.text());
-      toast('全部章节剧本化完成', 'success');
-      onUpdated && onUpdated();
-    } catch(e) { toast('批量提炼失败：' + e.message, 'error'); }
-    setAdaptAllLoading(false);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '批量提炼提交失败');
+      const taskId = data.task_id;
+      if (!taskId) throw new Error('后端未返回 task_id');
+
+      toast(`已开始批量提炼（共 ${data.total || '?'} 章），进度实时更新`, 'info');
+
+      if (adaptAllUnsubRef.current) adaptAllUnsubRef.current();
+      adaptAllUnsubRef.current = subscribeTask(taskId, {
+        onProgress: (p) => {
+          const now = `${p.progress || 0}/${p.total || data.total || 0}`;
+          const msg = p.message || '处理中...';
+          setAdaptProgress(`${now} - ${msg}`);
+          if (String(msg).includes('章完成')) onUpdated && onUpdated();
+        },
+        onDone: () => {
+          setAdaptAllLoading(false);
+          setAdaptProgress('');
+          toast('全部章节剧本化完成', 'success');
+          onUpdated && onUpdated();
+          adaptAllUnsubRef.current = null;
+        },
+        onFailed: (p) => {
+          setAdaptAllLoading(false);
+          setAdaptProgress('');
+          toast('批量提炼失败：' + (p?.error || '未知错误'), 'error');
+          adaptAllUnsubRef.current = null;
+        }
+      });
+    } catch(e) {
+      setAdaptAllLoading(false);
+      setAdaptProgress('');
+      toast('批量提炼失败：' + e.message, 'error');
+    }
   }
 
   const chapters = story?.chapters || [];
@@ -2123,6 +2540,11 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
                 <div style={{fontSize:'12px',color:'var(--muted)'}}>
                   已提炼 {adaptedCount} / {chapters.length} 章
                 </div>
+                {adaptProgress && (
+                  <div style={{fontSize:'12px', color:'#7a5a00', marginTop:'4px'}}>
+                    进度：{adaptProgress}
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -2156,6 +2578,32 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
                   />
                 </button>
               ))}
+              {streamingChapter !== null && (
+                <div style={{
+                  margin:'8px',
+                  padding:'8px',
+                  border:'2px solid var(--gold)',
+                  borderRadius:'8px',
+                  background:'#fff9ef'
+                }}>
+                  <div style={{display:'flex', alignItems:'center', gap:'8px', marginBottom:'6px'}}>
+                    <span className="toc-num">Ch.{streamingChapter}</span>
+                    <span style={{fontSize:'12px', color:'#7a5a00'}}>正在生成...</span>
+                    <span className="toc-dot loading" />
+                  </div>
+                  <div style={{
+                    fontSize:'12px',
+                    color:'var(--muted)',
+                    whiteSpace:'pre-wrap',
+                    lineHeight:'1.7',
+                    maxHeight:'160px',
+                    overflow:'auto'
+                  }}>
+                    {streamBuffer}
+                    <span>▋</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 右侧内容 */}
@@ -3330,6 +3778,13 @@ function StoryboardPage({
   const [globalBase, setGlobalBase] = useState('');
   const [extractingBase, setExtractingBase] = useState(false);
   const [baseEditing, setBaseEditing] = useState(false);
+  const [planStep, setPlanStep] = useState('idle'); // idle|planning|confirming|generating|done
+  const [plan, setPlan] = useState(null);
+  const [planTaskId, setPlanTaskId] = useState('');
+  const [generateProgress, setGenerateProgress] = useState('');
+  const planUnsubRef = useRef(null);
+  const { subscribeTask } = useTaskProgress();
+  const { startVideoPoll } = useVideoPoll();
 
   useEffect(() => {
     if (project?.storyboard) {
@@ -3346,6 +3801,14 @@ function StoryboardPage({
       loadImages();
       loadVideoResults();  // 唯一数据源：始终从接口拉取
     }
+    setPlanStep('idle');
+    setPlan(null);
+    setPlanTaskId('');
+    setGenerateProgress('');
+    if (planUnsubRef.current) {
+      planUnsubRef.current();
+      planUnsubRef.current = null;
+    }
     loadTemplates();
   }, [project]);
 
@@ -3354,6 +3817,15 @@ function StoryboardPage({
       setGlobalBase(project.storyboard_settings.global_base);
     }
   }, [project]);
+
+  useEffect(() => {
+    return () => {
+      if (planUnsubRef.current) {
+        planUnsubRef.current();
+        planUnsubRef.current = null;
+      }
+    };
+  }, []);
 
   async function loadTemplates() {
     try {
@@ -3421,13 +3893,14 @@ function StoryboardPage({
     setExtractingBase(false);
   }
 
-  async function generate() {
+  async function generatePlan() {
     if (!apiKey) return toast('请先填写 API Key', 'error');
     if (!project?.story) return toast('请先生成剧本', 'error');
     if (!globalBase) return toast('请先提取或填写全局基底', 'error');
+    setPlanStep('planning');
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/storyboard/generate`, {
+      const res = await fetch(`${API}/api/storyboard/plan`, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({
@@ -3438,15 +3911,91 @@ function StoryboardPage({
           output_aspect: outputAspect,
         })
       });
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      setStoryboard(data);
-      toast(`分镜生成完成！共 ${data.total_frames} 格`, 'success');
-      onUpdated && onUpdated();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '规划生成失败');
+      setPlan(data.plan || null);
+      setPlanStep('confirming');
+      toast('分镜规划已生成，请确认后开始生成', 'success');
     } catch(e) {
-      toast('生成失败：' + e.message, 'error');
+      setPlanStep('idle');
+      toast('规划生成失败：' + e.message, 'error');
     }
     setLoading(false);
+  }
+
+  function updateFrameCount(chapterIndex, newCount) {
+    const nextCount = Number.isFinite(newCount) ? Math.max(1, Math.min(12, newCount)) : 1;
+    setPlan(prev => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        chapters: (prev.chapters || []).map(ch =>
+          ch.chapter_index === chapterIndex ? { ...ch, frame_count: nextCount } : ch
+        ),
+      };
+    });
+  }
+
+  async function generateFromPlan() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!project?.story) return toast('请先生成剧本', 'error');
+    if (!plan) return toast('请先生成并确认规划', 'error');
+
+    setPlanStep('generating');
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/api/storyboard/generate-from-plan`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          project_id: project.id,
+          api_key: apiKey,
+          template_name: selectedTemplate,
+          global_base: globalBase,
+          output_aspect: outputAspect,
+          plan: plan,
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || '生成失败');
+      const taskId = data.task_id;
+      const totalChapters = data.total_chapters || (plan?.chapters || []).length || 0;
+      if (!taskId) throw new Error('后端未返回 task_id');
+
+      setPlanTaskId(taskId);
+      setGenerateProgress(`0/${totalChapters} - 任务已提交`);
+
+      if (planUnsubRef.current) {
+        planUnsubRef.current();
+        planUnsubRef.current = null;
+      }
+
+      planUnsubRef.current = subscribeTask(taskId, {
+        onProgress: (p) => {
+          const progress = `${p.progress || 0}/${p.total || totalChapters}`;
+          setGenerateProgress(`${progress} - ${p.message || ''}`);
+        },
+        onDone: async () => {
+          setPlanStep('done');
+          setLoading(false);
+          setGenerateProgress('');
+          toast('分镜生成完成！', 'success');
+          if (onUpdated) await onUpdated();
+          planUnsubRef.current = null;
+        },
+        onFailed: (p) => {
+          setPlanStep('confirming');
+          setLoading(false);
+          setGenerateProgress('');
+          toast('生成失败：' + (p?.error || '未知错误'), 'error');
+          planUnsubRef.current = null;
+        }
+      });
+    } catch(e) {
+      toast('生成失败：' + e.message, 'error');
+      setPlanStep('confirming');
+      setLoading(false);
+    }
   }
 
   async function regenFrame(frameId) {
@@ -3550,35 +4099,57 @@ function StoryboardPage({
           video_endpoint: videoApiEndpoint,
           video_status_endpoint: videoStatusEndpoint || '',
           video_model_id: modelId,
-          status_method: 'GET',
           auto_download: true
         })
       });
       const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '提交失败');
 
-      // 修复问题1：后端返回 pending 时不当成错误，友好提示
-      if (data.pending) {
-        toast(data.message || '任务已提交，请稍后查看视频结果', 'info');
-        await loadVideoResults();   // 刷新列表，显示 pending 记录
-        onUpdated && onUpdated();
+      const status = data.status;
+      const taskId = data.task_id;
+      const record = data.record;
+
+      if (record) {
+        setVideoResults(prev => {
+          const next = prev.filter(v => v.id !== record.id);
+          return [record, ...next];
+        });
+      }
+
+      if (status === 'done') {
+        setVideoGenerating(s => ({ ...s, [frameId]: false }));
+        await loadVideoResults();
+        toast('视频生成完成！', 'success');
         return;
       }
 
-      if (!res.ok) throw new Error(data.detail || '生成失败');
-
-      // 修复问题3：下载失败时后端不报错，这里检查 download_error
-      if (data.video?.download_error) {
-        toast(`视频已生成，但本地下载失败（${data.video.download_error}），可通过云端链接播放`, 'info');
-      } else {
-        toast('视频生成成功，已自动下载并回填预览', 'success');
+      if (taskId && (status === 'polling' || status === 'pending')) {
+        toast(data.message || '视频已提交，后台生成中...', 'info');
+        startVideoPoll(taskId, {
+          onPolling: (rec) => {
+            if (!rec?.id) return;
+            setVideoResults(prev => prev.map(v => v.id === rec.id ? rec : v));
+          },
+          onDone: async () => {
+            setVideoGenerating(s => ({ ...s, [frameId]: false }));
+            await loadVideoResults();
+            onUpdated && onUpdated();
+            toast('视频生成完成，已自动回填预览！', 'success');
+          },
+          onFailed: (rec) => {
+            setVideoGenerating(s => ({ ...s, [frameId]: false }));
+            toast(`视频生成失败：${rec?.error || rec?.status || '未知错误'}`, 'error');
+          },
+        }, 5000);
+        return;
       }
 
-      await loadVideoResults();   // 修复问题6：刷新唯一数据源
-      onUpdated && onUpdated();
+      setVideoGenerating(s => ({ ...s, [frameId]: false }));
+      toast(data.message || '任务已提交，请稍后刷新查看', 'info');
     } catch (e) {
+      setVideoGenerating(s => ({ ...s, [frameId]: false }));
       toast('生视频失败：' + (e.message || e), 'error');
     }
-    setVideoGenerating(s => ({ ...s, [frameId]: false }));
   }
 
   const frames = storyboard?.frames || [];
@@ -3748,19 +4319,99 @@ function StoryboardPage({
           <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'10px'}}>
             {activeVideoModelMeta.copyHint} 当前统一尺寸：{activeOutputAspectMeta.resolution}。
           </div>
-          {loading && <div className="loading-bar" />}
+          {(loading || planStep === 'planning' || planStep === 'generating') && <div className="loading-bar" />}
           <div style={{display:'flex', gap:'8px', flexWrap:'wrap'}}>
-            <button className="btn btn-primary" onClick={generate} disabled={loading || !project?.story}>
-              {loading ? '⏳ 生成中...' : '🎬 生成分镜'}
+            <button className="btn btn-primary" onClick={generatePlan} disabled={loading || !project?.story}>
+              {planStep === 'planning'
+                ? '⏳ 规划中...'
+                : (planStep === 'generating' ? '⏳ 生成中...' : '📋 先生成规划')}
             </button>
             {storyboard && (
-              <button className="btn btn-ghost" onClick={generate} disabled={loading}>
-                🔄 重新生成全部
+              <button
+                className="btn btn-ghost"
+                onClick={generatePlan}
+                disabled={loading || planStep === 'planning' || planStep === 'generating'}
+              >
+                🔄 重新规划
               </button>
             )}
           </div>
+          {generateProgress && (
+            <div style={{fontSize:'12px', color:'#7a5a00', marginTop:'8px'}}>
+              生成进度：{generateProgress}
+            </div>
+          )}
+          {planTaskId && planStep === 'generating' && (
+            <div style={{fontSize:'11px', color:'var(--muted)', marginTop:'4px'}}>
+              任务ID：{planTaskId}
+            </div>
+          )}
         </div>
       </div>
+
+      {planStep === 'confirming' && plan && (
+        <div className="card">
+          <div className="card-header"><span className="step-num">3.5</span>分镜规划确认</div>
+          <div className="card-body">
+            <div style={{marginBottom:'8px', color:'var(--muted)', fontSize:'13px'}}>
+              预计总镜头数：{plan.total_frames_estimate || (plan.chapters || []).reduce((s, c) => s + (c.frame_count || 0), 0)} 格
+              {plan.pacing_note ? ` · ${plan.pacing_note}` : ''}
+            </div>
+            {(plan.chapters || []).map(ch => (
+              <div
+                key={ch.chapter_index}
+                style={{
+                  display:'flex', alignItems:'center', gap:'12px',
+                  padding:'8px 0', borderBottom:'1px solid var(--border)'
+                }}
+              >
+                <span style={{minWidth:'140px', fontSize:'13px'}}>
+                  第{ch.chapter_index}章《{ch.chapter_title}》
+                </span>
+                <span style={{fontSize:'12px', color:'var(--muted)', flex:1}}>
+                  {ch.emotion_arc || '—'}
+                </span>
+                <span style={{fontSize:'12px', color:'var(--muted)'}}>镜头数：</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="12"
+                  value={ch.frame_count || 1}
+                  onChange={e => updateFrameCount(ch.chapter_index, parseInt(e.target.value || '1', 10))}
+                  style={{
+                    width:'58px', textAlign:'center', border:'1px solid var(--border)',
+                    borderRadius:'4px', padding:'4px', background:'white'
+                  }}
+                />
+              </div>
+            ))}
+            <div style={{display:'flex', gap:'8px', marginTop:'16px'}}>
+              <button className="btn btn-primary" onClick={generateFromPlan} disabled={loading}>
+                ✅ 确认规划，开始生成
+              </button>
+              <button
+                className="btn btn-ghost"
+                onClick={generatePlan}
+                disabled={loading}
+              >
+                重新规划
+              </button>
+              <button
+                className="btn btn-ghost"
+                onClick={() => {
+                  setPlanStep('idle');
+                  setPlan(null);
+                  setPlanTaskId('');
+                  setGenerateProgress('');
+                }}
+                disabled={loading}
+              >
+                取消规划
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* STEP 4：分镜结果 */}
       <div className="card">
@@ -3861,6 +4512,243 @@ function StoryboardPage({
     </div>
   );
 }
+
+// ─────────────────────────────────────────────────────
+// PIPELINE NAVIGATION
+// ─────────────────────────────────────────────────────
+function PipelineNav({ currentStage, setStage, stageStatus }) {
+  const stages = [
+    { id: 'text-import', label: '文本导入', icon: '📄' },
+    { id: 'story', label: '剧本', icon: '📖' },
+    { id: 'assets', label: '素材', icon: '🎨' },
+    { id: 'storyboard', label: '分镜', icon: '🎬' },
+    { id: 'video', label: '视频', icon: '🎥' },
+  ];
+
+  const getStatusIcon = (status) => {
+    switch (status) {
+      case 'completed': return '✓';
+      case 'running': return '⚙';
+      case 'pending': return '⏸';
+      default: return '○';
+    }
+  };
+
+  return (
+    <div className="pipeline-nav">
+      {stages.map((stage, index) => (
+        <React.Fragment key={stage.id}>
+          <button
+            className={`pipeline-stage ${currentStage === stage.id ? 'active' : ''} ${stageStatus[stage.id] || 'pending'}`}
+            onClick={() => setStage(stage.id)}
+            title={stage.label}
+          >
+            <span className="pipeline-stage-icon">{stage.icon}</span>
+            <span className="pipeline-stage-label">{stage.label}</span>
+            <span className="pipeline-stage-status">
+              {getStatusIcon(stageStatus[stage.id] || 'pending')}
+            </span>
+          </button>
+          {index < stages.length - 1 && (
+            <div className="pipeline-connector">
+              <div className="pipeline-line"></div>
+              <div className="pipeline-arrow">→</div>
+            </div>
+          )}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────
+// PAGE: 文本导入
+// ─────────────────────────────────────────────────────
+function TextImportPage({ project, apiKey, toast, onUpdated }) {
+  const [uploading, setUploading] = useState(false);
+
+  const handleFileUpload = async (file) => {
+    if (!file) return;
+    setUploading(true);
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('api_key', apiKey);
+    try {
+      const res = await fetch(`${API}/api/projects/upload-script`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      toast('剧本上传成功', 'success');
+      if (onUpdated) onUpdated();
+    } catch (e) {
+      toast('上传失败: ' + e.message, 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const files = e.dataTransfer.files;
+    if (files.length > 0) {
+      handleFileUpload(files[0]);
+    }
+  };
+
+  const handleFileInput = (e) => {
+    const file = e.target.files[0];
+    if (file) handleFileUpload(file);
+  };
+
+  return (
+    <div className="page">
+      <div className="section-header">
+        <h2>📄 文本导入</h2>
+        <div className="section-divider" />
+        <span className="status-badge status-done">支持 .txt .pdf .docx 格式</span>
+      </div>
+
+      <div className="card">
+        <div className="card-header"><span className="step-num">1</span>上传剧本文件</div>
+        <div className="card-body">
+          <div
+            className="upload-zone"
+            onDragOver={handleDragOver}
+            onDrop={handleDrop}
+            onClick={() => document.getElementById('file-input').click()}
+          >
+            <div className="upload-icon">📄</div>
+            <h3>拖拽文件到此处，或点击选择</h3>
+            <p>支持文本文件、PDF、Word文档。系统将自动提取文本内容。</p>
+            <input
+              id="file-input"
+              type="file"
+              accept=".txt,.pdf,.docx"
+              onChange={handleFileInput}
+              style={{ display: 'none' }}
+            />
+            {uploading && <div className="loading-spinner">上传中...</div>}
+          </div>
+        </div>
+      </div>
+
+      {project?.story && (
+        <div className="card">
+          <div className="card-header"><span className="step-num">2</span>当前剧本预览</div>
+          <div className="card-body">
+            <div className="story-preview">
+              <h4>{project.story.title}</h4>
+              <p>{project.story.summary}</p>
+              <button className="btn btn-primary" onClick={() => window.location.hash = 'story'}>
+                进入剧本页面编辑
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────
+// PAGE: 视频生成
+// ─────────────────────────────────────────────────────
+function VideoPage({ project, apiKey, videoApiKey, videoApiEndpoint, videoStatusEndpoint, toast, onUpdated }) {
+  const [videos, setVideos] = useState(project?.video_results || []);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (project?.video_results) setVideos(project.video_results);
+  }, [project]);
+
+  const handleGenerateAll = async () => {
+    if (!project?.storyboard?.frames?.length) {
+      toast('请先生成分镜', 'error');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/api/videos/generate-all`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id, api_key: apiKey, video_api_key: videoApiKey })
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      toast('已开始生成所有分镜视频', 'success');
+      if (onUpdated) onUpdated();
+    } catch (e) {
+      toast('生成失败: ' + e.message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="page">
+      <div className="section-header">
+        <h2>🎥 视频生成</h2>
+        <div className="section-divider" />
+        {videos.length > 0 && <span className="status-badge status-done">{videos.length}个视频已生成</span>}
+      </div>
+
+      <div className="card">
+        <div className="card-header"><span className="step-num">1</span>批量生成视频</div>
+        <div className="card-body">
+          <p>为故事板中的每个分镜生成视频。需要配置视频 API。</p>
+          <button
+            className="btn btn-primary"
+            onClick={handleGenerateAll}
+            disabled={loading || !project?.storyboard?.frames?.length}
+          >
+            {loading ? '生成中...' : '🎬 生成所有分镜视频'}
+          </button>
+          {!videoApiKey && (
+            <p className="text-warning" style={{ marginTop: '12px' }}>
+              请先在 API 配置中心设置视频 API Key。
+            </p>
+          )}
+        </div>
+      </div>
+
+      {videos.length > 0 && (
+        <div className="card">
+          <div className="card-header"><span className="step-num">2</span>生成的视频</div>
+          <div className="card-body">
+            <div className="videos-grid">
+              {videos.map((video, idx) => (
+                <div className="video-card" key={idx}>
+                  <div className="video-thumb">
+                    {video.thumbnail_url ? (
+                      <img src={video.thumbnail_url} alt={`视频 ${idx + 1}`} />
+                    ) : (
+                      <div className="video-placeholder">🎥</div>
+                    )}
+                  </div>
+                  <div className="video-info">
+                    <h4>分镜 {video.frame_index + 1}</h4>
+                    <p>状态: {video.status}</p>
+                    <p>时长: {video.duration}s</p>
+                    <a href={video.download_url} target="_blank" rel="noreferrer">下载</a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─────────────────────────────────────────────────────
 // APP ROOT
 // ─────────────────────────────────────────────────────
@@ -3937,15 +4825,102 @@ function App() {
   }, [currentProjectMeta]);
 
   const PAGE_TITLES = {
+    'text-import': '文本导入',
     story: '剧本创作',
     assets: '素材提取 & 提示词',
     storyboard: '分镜生成',
+    video: '视频生成',
   };
 
   // 合并 meta 和 data，确保 id 始终存在
   const mergedProject = currentProjectMeta
     ? { ...currentProjectMeta, ...(projectData || {}) }
     : null;
+
+  // 流水线阶段状态（基于项目数据的初始状态 + SSE 实时更新）
+  const [stageStatus, setStageStatus] = useState(() => {
+    if (!mergedProject) {
+      return {
+        'text-import': 'pending',
+        'story': 'pending',
+        'assets': 'pending',
+        'storyboard': 'pending',
+        'video': 'pending',
+      };
+    }
+    const status = {};
+    // 文本导入：如果有故事文本或上传的文件，则完成
+    status['text-import'] = mergedProject.story ? 'completed' : 'pending';
+    // 剧本：如果有故事文本，则完成
+    status['story'] = mergedProject.story ? 'completed' : 'pending';
+    // 素材：如果有资产数据，则完成；否则等待
+    status['assets'] = mergedProject.assets ? 'completed' : 'pending';
+    // 分镜：如果有故事板数据，则完成
+    status['storyboard'] = mergedProject.storyboard ? 'completed' : 'pending';
+    // 视频：如果有视频结果，则完成
+    status['video'] = mergedProject.video_results && mergedProject.video_results.length > 0 ? 'completed' : 'pending';
+    return status;
+  });
+
+  // 当项目数据变化时，更新基础状态（但保留可能的 running 状态）
+  useEffect(() => {
+    if (!mergedProject) {
+      setStageStatus({
+        'text-import': 'pending',
+        'story': 'pending',
+        'assets': 'pending',
+        'storyboard': 'pending',
+        'video': 'pending',
+      });
+      return;
+    }
+    setStageStatus(prev => {
+      const newStatus = { ...prev };
+      // 只更新未处于 running 状态的阶段
+      if (prev['text-import'] !== 'running') {
+        newStatus['text-import'] = mergedProject.story ? 'completed' : 'pending';
+      }
+      if (prev['story'] !== 'running') {
+        newStatus['story'] = mergedProject.story ? 'completed' : 'pending';
+      }
+      if (prev['assets'] !== 'running') {
+        newStatus['assets'] = mergedProject.assets ? 'completed' : 'pending';
+      }
+      if (prev['storyboard'] !== 'running') {
+        newStatus['storyboard'] = mergedProject.storyboard ? 'completed' : 'pending';
+      }
+      if (prev['video'] !== 'running') {
+        newStatus['video'] = mergedProject.video_results && mergedProject.video_results.length > 0 ? 'completed' : 'pending';
+      }
+      return newStatus;
+    });
+  }, [mergedProject]);
+
+  // SSE 实时更新阶段状态
+  useEffect(() => {
+    if (!currentProjectMeta?.id) return;
+    const es = new EventSource(`${API}/api/projects/${currentProjectMeta.id}/pipeline-events`);
+    es.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data.type === 'stage_update') {
+          // 更新阶段状态
+          setStageStatus(prev => ({ ...prev, [data.stage]: data.status }));
+          // 可选：显示通知消息
+          if (data.message) {
+            console.log(`阶段 ${data.stage} 状态变为 ${data.status}: ${data.message}`);
+          }
+        }
+      } catch (err) {
+        console.error('解析 SSE 事件失败:', err);
+      }
+    };
+    es.onerror = (err) => {
+      console.error('SSE 连接错误:', err);
+      es.close();
+    };
+    return () => es.close();
+  }, [currentProjectMeta?.id]);
 
   const commonProps = {
     project: mergedProject,
@@ -3975,6 +4950,13 @@ function App() {
             )}
           </div>
         </div>
+        {currentProjectMeta && (
+          <PipelineNav
+            currentStage={page}
+            setStage={setPage}
+            stageStatus={stageStatus}
+          />
+        )}
         <div className="apikey-bar">
           <span className={`api-chip ${apiKey ? 'ready' : ''}`}>
             <b>文本模型</b> {apiKey ? '已配置' : '未配置'}
@@ -4009,6 +4991,7 @@ function App() {
             </div>
           ) : (
             <>
+              {page === 'text-import' && <TextImportPage {...commonProps} onUpdated={refreshProject} />}
               {page === 'story' && <StoryPage {...commonProps} onUpdated={refreshProject} />}
               {page === 'assets' && (
                 <AssetsPage
@@ -4026,6 +5009,15 @@ function App() {
                   videoStatusEndpoint={videoStatusEndpoint}
                   seedanceModelId={seedanceModelId}
                   wanModelId={wanModelId}
+                  onUpdated={refreshProject}
+                />
+              )}
+              {page === 'video' && (
+                <VideoPage
+                  {...commonProps}
+                  videoApiKey={videoApiKey}
+                  videoApiEndpoint={videoApiEndpoint}
+                  videoStatusEndpoint={videoStatusEndpoint}
                   onUpdated={refreshProject}
                 />
               )}

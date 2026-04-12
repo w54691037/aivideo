@@ -1,5 +1,52 @@
 import json
-from modules.ai_client import chat, clean_json
+from pydantic import BaseModel, Field
+from typing import List, Optional
+from modules.ai_client import chat, clean_json, chat_structured
+
+# ── Pydantic 模型 ──
+
+class Character(BaseModel):
+    id: str
+    name: str
+    role: str
+    appearance: str
+    personality: str
+    first_appears: str
+
+class Scene(BaseModel):
+    id: str
+    name: str
+    type: str
+    description: str
+    mood: str
+    appears_in: List[str]
+
+class ExtractAssetsOutput(BaseModel):
+    characters: List[Character]
+    scenes: List[Scene]
+
+class IncrementExtractOutput(BaseModel):
+    characters: List[Character] = []
+    scenes: List[Scene] = []
+
+class CharacterState(BaseModel):
+    state_id: str
+    label: str
+    appearance_delta: str
+    full_appearance: str
+    first_appears_chapter: int
+    trigger: str
+    is_default: bool = False
+
+class CharacterStatesEntry(BaseModel):
+    character_id: str
+    character_name: str
+    states: List[CharacterState]
+
+class ExtractCharacterStatesOutput(BaseModel):
+    character_states: List[CharacterStatesEntry]
+
+# ── 系统提示 ──
 
 EXTRACT_SYSTEM = """你是专业的漫画素材分析师，从剧本中精确提取角色和场景信息。
 输出必须是合法JSON，不包含任何其他内容。"""
@@ -53,8 +100,20 @@ INCREMENT_EXTRACT_PROMPT = """以下是漫画剧本的新章节内容，请提�
 # 这两个参数不是 EXTRACT_PROMPT 模板中的占位符，会导致 KeyError
 async def extract_assets(story_text: str, api_key: str, provider: str = None, model_name: str = None) -> dict:
     prompt = EXTRACT_PROMPT.format(story_text=story_text)
-    text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=4000, provider=provider, model_name=model_name)
-    return json.loads(clean_json(text))
+    try:
+        structured = await chat_structured(
+            api_key, EXTRACT_SYSTEM, prompt,
+            response_model=ExtractAssetsOutput,
+            max_tokens=4000, provider=provider, model_name=model_name,
+        )
+        return structured.model_dump()
+    except Exception as e:
+        # 回退到普通 chat + clean_json
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"结构化提取失败，回退到普通解析: {e}")
+        text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=4000, provider=provider, model_name=model_name)
+        return json.loads(clean_json(text))
 
 
 async def extract_increment_assets(new_chapters: list, existing_assets: dict, api_key: str, provider: str = None, model_name: str = None) -> dict:
@@ -72,8 +131,20 @@ async def extract_increment_assets(new_chapters: list, existing_assets: dict, ap
         new_chapters_text=new_text[:4000]
     )
 
-    text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=3000, provider=provider, model_name=model_name)
-    return json.loads(clean_json(text))
+    try:
+        structured = await chat_structured(
+            api_key, EXTRACT_SYSTEM, prompt,
+            response_model=IncrementExtractOutput,
+            max_tokens=3000, provider=provider, model_name=model_name,
+        )
+        return structured.model_dump()
+    except Exception as e:
+        # 回退到普通 chat + clean_json
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"增量结构化提取失败，回退到普通解析: {e}")
+        text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=3000, provider=provider, model_name=model_name)
+        return json.loads(clean_json(text))
 
 
 CHARACTER_STATE_SYSTEM = """你是专业的漫画角色分析师，从剧本中识别角色的所有状态变化。
@@ -132,5 +203,17 @@ async def extract_character_states(chapters: list, existing_assets: dict, api_ke
         chapters_text=chapters_text[:5000]
     )
 
-    text = await chat(api_key, CHARACTER_STATE_SYSTEM, prompt, max_tokens=4000, provider=provider, model_name=model_name)
-    return json.loads(clean_json(text))
+    try:
+        structured = await chat_structured(
+            api_key, CHARACTER_STATE_SYSTEM, prompt,
+            response_model=ExtractCharacterStatesOutput,
+            max_tokens=4000, provider=provider, model_name=model_name,
+        )
+        return structured.model_dump()
+    except Exception as e:
+        # 回退到普通 chat + clean_json
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"角色状态结构化提取失败，回退到普通解析: {e}")
+        text = await chat(api_key, CHARACTER_STATE_SYSTEM, prompt, max_tokens=4000, provider=provider, model_name=model_name)
+        return json.loads(clean_json(text))

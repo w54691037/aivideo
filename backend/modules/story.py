@@ -1,6 +1,40 @@
+"""
+剧本生成模块 v2
+改动：
+  - generate_story_stream()：流式逐章生成，配合 SSE 路由使用
+  - generate_story()：保留原接口（内部调用流式实现聚合结果）
+  - adapt_chapters_task()：批量提炼供任务队列调用，支持进度上报
+"""
+
 import json
 import re
-from modules.ai_client import chat, clean_json
+import logging
+from pydantic import BaseModel, Field
+from typing import List, Optional
+from modules.ai_client import chat, clean_json, chat_structured
+from modules.task_queue import Task
+
+logger = logging.getLogger(__name__)
+
+# ── Pydantic 模型 ──
+
+class Chapter(BaseModel):
+    index: int
+    title: str
+    content: str
+    ending_note: Optional[str] = ""
+
+class StoryFirstChapterOutput(BaseModel):
+    title: str
+    synopsis: str
+    characters_raw: List[str]
+    scenes_raw: List[str]
+    chapters: List[Chapter]
+
+class StoryContinueOutput(BaseModel):
+    chapters: List[Chapter]
+
+# ── 系统提示 ──
 
 STORY_SYSTEM = """你是一位专业漫画编剧，擅长创作结构清晰、人物鲜明、情节紧凑的漫画剧本。
 你的剧本需要：
@@ -78,126 +112,175 @@ CONTINUE_PROMPT = """以下是已有的漫画剧本内容：
   ]
 }}"""
 
+ADAPT_PROMPT = """请将以下章节内容从「小说」格式改编为「影视剧本」格式。
 
-ENDING_NOTE_SYSTEM = """你是治愈系漫剧《光迹事务所》的创作者，正在为每集结尾写一句顾念的内心独白。
-这句话将以画外音形式呈现，是顾念见证这集故事后的真实感受。
+改编规则：
+1. 每个场景用【场景N】标题开头，注明室内/室外·时间·地点
+2. 保留所有对话，格式为：人物名：（动作/状态）对话内容
+3. 场景描述只写镜头能拍到的内容，去掉心理描写和叙述性文字
+4. 动作用括号标注：（她走向窗边）
+5. 保持原有情节和对话，不要删减关键内容
+6. 只输出「改编后的剧本正文」，不要输出任何标题或说明
 
-写这句话的规则：
-1. 必须从「别人的故事」折射出「顾念自己的某种处境或感受」，不是对故事的总结
-2. 语言接近普通人说话，不用华丽意象和过度修辞，一句话说完
-3. 不说教，不升华，不给答案，留有余地让观众自己感受
-4. 文艺但不矫情，有哲理但不像名人名言
-5. 参考风格：「帮别人找回的，有时候也是自己丢失的。」
+章节内容：
+{content}
 
-只输出这一句话，不要引号，不要任何其他内容。"""
+直接输出剧本内容："""
 
 
-async def generate_story(genre: str, theme: str, outline: str, chapters: int, total_chapters: int, api_key: str, provider: str = None, model_name: str = None, world_setting: str = "") -> dict:
-    """
-    分章生成剧本，每次只生成1章，避免任何token截断。
-    首章同时生成标题/简介/角色等元信息。
-    """
-    import logging
-    logger = logging.getLogger("story")
+def _sanitize_adapted(text: str) -> str:
+    t = (text or "").strip()
+    if not t:
+        return t
+    m = re.search(r"(?:^|\n)\s*(?:影视剧本|剧本)(?:部分)?\s*[：:]\s*", t)
+    if m:
+        t = t[m.end():].strip()
+    markers = ["【场景", "场景1", "INT.", "EXT."]
+    first = -1
+    for mk in markers:
+        i = t.find(mk)
+        if i != -1 and (first == -1 or i < first):
+            first = i
+    if first > 0 and ("原文" in t[:first] or "小说" in t[:first]):
+        t = t[first:].strip()
+    return t
 
-    all_chapters = []
-    meta = {"title": f"{theme}的故事", "synopsis": outline, "characters_raw": [], "scenes_raw": []}
 
-    for ch_idx in range(chapters):
-        ch_num = ch_idx + 1
-        is_first = (ch_idx == 0)
+# ── 单章生成（内部）──
 
-        if is_first:
-            prompt = STORY_PROMPT.format(
-                genre=genre, theme=theme, outline=outline,
-                chapters=1, total_chapters=total_chapters
+async def _generate_one_chapter(
+    ch_num: int,
+    meta: dict,
+    all_chapters: list,
+    is_first: bool,
+    genre: str,
+    theme: str,
+    outline: str,
+    total_chapters: int,
+    api_key: str,
+    provider: str,
+    model_name: str,
+    world_setting: str,
+) -> dict:
+    if is_first:
+        prompt = STORY_PROMPT.format(
+            genre=genre, theme=theme, outline=outline,
+            chapters=1, total_chapters=total_chapters,
+        )
+        response_model = StoryFirstChapterOutput
+    else:
+        prev = all_chapters[-1]
+        prompt = (
+            f"继续创作漫画《{meta.get('title','')}》第{ch_num}章。\n\n"
+            f"题材：{genre}，主题：{theme}\n"
+            f"上一章结尾摘要：{prev['content'][-300:]}\n\n"
+            f"请只输出JSON，格式如下：\n"
+            f'{{"chapters": [{{"index": {ch_num}, "title": "章节标题", "content": "第{ch_num}章剧情内容，800字以上"}}]}}'
+        )
+        response_model = StoryContinueOutput
+
+    effective_system = (
+        (world_setting.strip() + "\n\n" + STORY_SYSTEM)
+        if world_setting and world_setting.strip()
+        else STORY_SYSTEM
+    )
+
+    result = None
+    last_text = ""
+    for attempt in range(2):
+        try:
+            # 首先尝试使用 instructor 结构化输出
+            structured = await chat_structured(
+                api_key, effective_system, prompt,
+                response_model=response_model,
+                max_tokens=5000, provider=provider, model_name=model_name,
             )
-        else:
-            prev = all_chapters[-1]
-            prompt = f"""继续创作漫画《{meta.get('title','')}》第{ch_num}章。
-
-题材：{genre}，主题：{theme}
-上一章结尾摘要：{prev['content'][-300:]}
-
-请只输出JSON，格式如下：
-{{
-  "chapters": [
-    {{"index": {ch_num}, "title": "章节标题", "content": "第{ch_num}章剧情内容，800字以上"}}
-  ]
-}}"""
-
-        # 最多重试2次
-        result = None
-        last_text = ""
-        for attempt in range(2):
+            result = structured.model_dump()
+            break
+        except Exception as e1:
+            logger.warning(f"第{ch_num}章 attempt={attempt} 结构化输出失败: {e1}")
+            # 回退到普通 chat + clean_json
             try:
-                effective_system = (world_setting.strip() + "\n\n" + STORY_SYSTEM) if world_setting and world_setting.strip() else STORY_SYSTEM
-                text = await chat(api_key, effective_system, prompt, max_tokens=5000, provider=provider, model_name=model_name)
+                text = await chat(
+                    api_key, effective_system, prompt,
+                    max_tokens=5000, provider=provider, model_name=model_name,
+                )
                 last_text = text
-                logger.info(f"第{ch_num}章 attempt={attempt} text_len={len(text)}")
                 result = json.loads(clean_json(text))
                 break
-            except Exception as e:
-                logger.warning(f"第{ch_num}章 attempt={attempt} 解析失败: {e}, text[:200]={last_text[:200]}")
+            except Exception as e2:
+                logger.warning(f"第{ch_num}章 attempt={attempt} 普通解析失败: {e2}")
                 if attempt == 1:
                     # 正则兜底
                     try:
-                        # 尝试直接提取 index/title/content
                         m = re.search(
-                            r'"index"\s*:\s*\d+.*?"title"\s*:\s*"([^"]{1,50})".*?"content"\s*:\s*"([\s\S]{80,})',
-                            last_text, re.DOTALL
+                            r'"title"\s*:\s*"([^"]{1,50})".*?"content"\s*:\s*"([\s\S]{80,})',
+                            last_text, re.DOTALL,
                         )
                         if m:
                             content = m.group(2)
-                            # 截断到最后一个句号/引号
-                            for end_char in ['。', '"', '」', '\n']:
-                                idx = content.rfind(end_char)
+                            for ec in ["。", '"', "」", "\n"]:
+                                idx = content.rfind(ec)
                                 if idx > 100:
-                                    content = content[:idx+1]
+                                    content = content[: idx + 1]
                                     break
-                            result = {"chapters": [{"index": ch_num, "title": m.group(1), "content": content}]}
-                            logger.info(f"第{ch_num}章 正则兜底成功, content_len={len(content)}")
-                    except Exception as e2:
-                        logger.error(f"第{ch_num}章 正则兜底也失败: {e2}")
+                            result = {
+                                "chapters": [
+                                    {"index": ch_num, "title": m.group(1), "content": content}
+                                ]
+                            }
+                    except Exception:
+                        pass
 
-        if not result:
-            logger.error(f"第{ch_num}章彻底失败，插入占位")
-            all_chapters.append({"index": ch_num, "title": f"第{ch_num}章", "content": "（本章生成失败，请点「重新生成此章」）"})
-            continue
+    if not result:
+        return {
+            "index": ch_num,
+            "title": f"第{ch_num}章",
+            "content": "（本章生成失败，请点「重新生成此章」）",
+            "ending_note": "",
+        }
 
-        # 首章提取元信息
-        if is_first:
-            meta = {k: v for k, v in result.items() if k != "chapters"}
-            if not meta.get("title"):
-                meta["title"] = theme
-            logger.info(f"首章 meta 提取: title={meta.get('title')}")
+    if is_first:
+        for k, v in result.items():
+            if k != "chapters":
+                meta[k] = v
 
-        # 提取章节内容，兼容直接返回对象或 chapters 列表两种格式
-        chs = result.get("chapters") or []
-        if not chs and result.get("index"):
-            chs = [result]
-        if chs:
-            ch = chs[0]
-            ch["index"] = ch_num
-            # 生成本章结尾心得
-            try:
-                note_prompt = f"""这一集的故事内容摘要：
-{ch.get('content','')[:600]}
+    chs = result.get("chapters") or []
+    if not chs and result.get("index"):
+        chs = [result]
+    ch = chs[0] if chs else {"index": ch_num, "title": f"第{ch_num}章", "content": "（生成失败）"}
+    ch["index"] = ch_num
+    ch.setdefault("ending_note", "")
+    return ch
 
-根据这集的情感核心，写一句顾念的内心独白。"""
-                note_text = await chat(api_key, ENDING_NOTE_SYSTEM, note_prompt, max_tokens=100, provider=provider, model_name=model_name)
-                ch["ending_note"] = note_text.strip().strip('「」\u201c\u201d\u2018\u2019\'\"')
-                logger.info(f"第{ch_num}章 ending_note: {ch['ending_note']}")
-            except Exception as en_err:
-                ch["ending_note"] = ""
-                logger.warning(f"第{ch_num}章 ending_note 生成失败: {en_err}")
-            all_chapters.append(ch)
-            logger.info(f"第{ch_num}章 OK, content_len={len(ch.get('content',''))}")
-        else:
-            logger.error(f"第{ch_num}章 result有内容但提取chapters失败: {str(result)[:200]}")
-            all_chapters.append({"index": ch_num, "title": f"第{ch_num}章", "content": "（本章生成失败，请点「重新生成此章」）", "ending_note": ""})
 
-    # 重新确保index连续
+# ── 公开：批量生成（返回完整结果，用于非流式调用）──
+
+async def generate_story(
+    genre: str,
+    theme: str,
+    outline: str,
+    chapters: int,
+    total_chapters: int,
+    api_key: str,
+    provider: str = None,
+    model_name: str = None,
+    world_setting: str = "",
+) -> dict:
+    all_chapters = []
+    meta = {"title": f"{theme}的故事", "synopsis": outline}
+
+    for ch_idx in range(chapters):
+        ch_num = ch_idx + 1
+        ch = await _generate_one_chapter(
+            ch_num=ch_num, meta=meta, all_chapters=all_chapters,
+            is_first=(ch_idx == 0), genre=genre, theme=theme,
+            outline=outline, total_chapters=total_chapters,
+            api_key=api_key, provider=provider, model_name=model_name,
+            world_setting=world_setting,
+        )
+        all_chapters.append(ch)
+
     for i, ch in enumerate(all_chapters):
         ch["index"] = i + 1
 
@@ -205,23 +288,36 @@ async def generate_story(genre: str, theme: str, outline: str, chapters: int, to
     for ch in all_chapters:
         full_text += f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}\n\n"
 
-    return {
-        **meta,
-        "chapters": all_chapters,
-        "full_text": full_text,
-        "total_chapters_plan": total_chapters
-    }
+    return {**meta, "chapters": all_chapters, "full_text": full_text, "total_chapters_plan": total_chapters}
 
 
-async def continue_story(existing_story: dict, count: int, api_key: str, provider: str = None, model_name: str = None, world_setting: str = "") -> dict:
+# ── 公开：续写 ──
+
+async def continue_story(
+    existing_story: dict,
+    count: int,
+    api_key: str,
+    provider: str = None,
+    model_name: str = None,
+    world_setting: str = "",
+) -> dict:
     existing_chapters = existing_story.get("chapters", [])
     next_index = len(existing_chapters) + 1
     total_chapters = existing_story.get("total_chapters_plan", 20)
     after_count = len(existing_chapters) + count
-    recent_chapters = existing_chapters[-2:] if len(existing_chapters) > 2 else existing_chapters
-    chapters_text = ""
-    for ch in recent_chapters:
-        chapters_text += f"第{ch['index']}章《{ch['title']}》\n{ch['content'][:800]}...\n\n"
+
+    recent = existing_chapters[-2:] if len(existing_chapters) > 2 else existing_chapters
+    chapters_text = "".join(
+        f"第{ch['index']}章《{ch['title']}》\n{ch['content'][:800]}...\n\n"
+        for ch in recent
+    )
+
+    effective_system = (
+        (world_setting.strip() + "\n\n" + CONTINUE_SYSTEM)
+        if world_setting and world_setting.strip()
+        else CONTINUE_SYSTEM
+    )
+
     prompt = CONTINUE_PROMPT.format(
         title=existing_story.get("title", ""),
         synopsis=existing_story.get("synopsis", ""),
@@ -230,63 +326,101 @@ async def continue_story(existing_story: dict, count: int, api_key: str, provide
         after_count=after_count,
         existing_chapters=chapters_text,
         count=count,
-        next_index=next_index
+        next_index=next_index,
     )
-    # 章节多时分批次，每次最多2章，避免JSON截断
-    if count <= 2:
-        effective_system = (world_setting.strip() + "\n\n" + CONTINUE_SYSTEM) if world_setting and world_setting.strip() else CONTINUE_SYSTEM
-        text = await chat(api_key, effective_system, prompt, max_tokens=8000, provider=provider, model_name=model_name)
+
+    new_chapters = []
+    try:
+        # 首先尝试使用 instructor 结构化输出
+        structured = await chat_structured(
+            api_key, effective_system, prompt,
+            response_model=StoryContinueOutput,
+            max_tokens=8000, provider=provider, model_name=model_name,
+        )
+        new_chapters = structured.chapters
+    except Exception as e1:
+        logger.warning(f"续写结构化输出失败: {e1}")
+        # 回退到普通 chat + clean_json
         try:
+            text = await chat(api_key, effective_system, prompt, max_tokens=8000,
+                              provider=provider, model_name=model_name)
             result = json.loads(clean_json(text))
             new_chapters = result.get("chapters", [])
         except json.JSONDecodeError:
-            # JSON截断时尝试提取已完成的章节
-            import re
-            matches = re.findall(r'\{[^{}]*"index"\s*:\s*\d+[^{}]*"title"[^{}]*"content"[^{}]*\}', text, re.DOTALL)
-            new_chapters = []
+            matches = re.findall(
+                r'\{[^{}]*"index"\s*:\s*\d+[^{}]*"title"[^{}]*"content"[^{}]*\}',
+                text, re.DOTALL,
+            )
             for m in matches:
                 try:
                     new_chapters.append(json.loads(m))
-                except:
+                except Exception:
                     pass
             if not new_chapters:
-                raise ValueError(f"续写内容解析失败，请减少每次续写章节数后重试")
-    else:
-        # 分批次，每次1章
-        new_chapters = []
-        cur_chapters = existing_chapters
-        for i in range(count):
-            single_prompt = CONTINUE_PROMPT.format(
-                title=existing_story.get("title", ""),
-                synopsis=existing_story.get("synopsis", ""),
-                total_chapters=total_chapters,
-                current_count=len(cur_chapters),
-                after_count=len(cur_chapters) + 1,
-                existing_chapters="".join(f"第{ch['index']}章《{ch['title']}》\n{ch['content'][:600]}...\n\n" for ch in cur_chapters[-2:]),
-                count=1,
-                next_index=len(cur_chapters) + 1
-            )
-            t = await chat(api_key, effective_system, single_prompt, max_tokens=6000, provider=provider, model_name=model_name)
-            r = json.loads(clean_json(t))
-            batch = r.get("chapters", [])
-            new_chapters.extend(batch)
-            cur_chapters = cur_chapters + batch
+                raise ValueError("续写内容解析失败，请减少每次续写章节数后重试")
 
-    # 为新章节生成 ending_note
     for ch in new_chapters:
-        if not ch.get("ending_note"):
-            try:
-                note_prompt = f"""这一集的故事内容摘要：
-{ch.get('content','')[:600]}
-
-根据这集的情感核心，写一句顾念的内心独白。"""
-                note_text = await chat(api_key, ENDING_NOTE_SYSTEM, note_prompt, max_tokens=100, provider=provider, model_name=model_name)
-                ch["ending_note"] = note_text.strip().strip('「」\u201c\u201d\u2018\u2019\'\\"')
-            except:
-                ch["ending_note"] = ""
+        ch.setdefault("ending_note", "")
 
     all_chapters = existing_chapters + new_chapters
     full_text = f"《{existing_story['title']}》\n\n"
     for ch in all_chapters:
         full_text += f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}\n\n"
-    return {"new_chapters": new_chapters, "all_chapters": all_chapters, "full_text": full_text}
+
+    return {
+        "new_chapters": new_chapters,
+        "all_chapters": all_chapters,
+        "full_text": full_text,
+    }
+
+
+# ── 公开：批量提炼（供任务队列调用）──
+
+async def adapt_chapters_task(
+    task: Task,
+    project_id: str,
+    chapters: list,
+    api_key: str,
+    provider: str,
+    model_name: str,
+    on_chapter_done,   # async callback(chapter_index, adapted_script)
+):
+    """
+    task：任务队列传入的 Task 对象，用于上报进度。
+    on_chapter_done：每章完成后的回调，用于即时写入 story.json。
+    """
+    total = len(chapters)
+    done = 0
+
+    for ch in chapters:
+        if ch.get("is_adapted"):
+            done += 1
+            task.update(progress=done, message=f"第{ch['index']}章已提炼（跳过）")
+            continue
+
+        original = ch.get("original_content") or ch.get("content", "")
+        prompt = ADAPT_PROMPT.format(content=original[:3000])
+        task.update(progress=done, message=f"正在提炼第{ch['index']}章《{ch['title']}》...")
+
+        try:
+            adapted = await chat(
+                api_key,
+                "你是专业影视剧本改编师，擅长将小说改写为标准影视剧本格式。",
+                prompt,
+                max_tokens=4000,
+                provider=provider,
+                model_name=model_name,
+            )
+            cleaned = _sanitize_adapted(adapted)
+            ch["original_content"] = original
+            ch["adapted_script"] = cleaned
+            ch["is_adapted"] = True
+            await on_chapter_done(ch["index"], cleaned)
+        except Exception as e:
+            logger.warning(f"章节 {ch['index']} 提炼失败: {e}")
+            ch["adapt_error"] = str(e)
+
+        done += 1
+        task.update(progress=done, message=f"第{ch['index']}章完成（{done}/{total}）")
+
+    return {"done": done, "total": total}

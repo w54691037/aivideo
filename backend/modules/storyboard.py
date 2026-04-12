@@ -1,6 +1,41 @@
 import json
-from modules.ai_client import chat, clean_json
+from pydantic import BaseModel, Field
+from typing import List, Optional, Dict
+from modules.ai_client import chat, clean_json, chat_structured
 from modules.video_model_adapter import get_storyboard_ref_rules
+
+# ── Pydantic 模型 ──
+
+class VideoPrompt(BaseModel):
+    full_prompt: str
+    # 以下字段可选，用于兼容现有代码
+    narrative: Optional[str] = None
+    cinematography: Optional[str] = None
+    lighting_art: Optional[str] = None
+    performance: Optional[str] = None
+    sound_design: Optional[str] = None
+    tech_params: Optional[str] = None
+    style_ref: Optional[str] = None
+
+class StoryboardFrame(BaseModel):
+    id: str
+    chapter: str
+    sequence: int
+    scene_description: str
+    characters_involved: List[str]
+    scene_id: str
+    shot_type: str
+    emotion: str
+    video_prompt: VideoPrompt
+
+class StoryboardOutput(BaseModel):
+    total_frames: int
+    frames: List[StoryboardFrame]
+
+class RegenFrameOutput(BaseModel):
+    full_prompt: str
+
+# ── 系统提示 ──
 
 STORYBOARD_SYSTEM = """你是专业的漫画分镜师和视频导演，精通将文字剧本转化为视觉分镜，
 并能生成高质量的视频提示词。
@@ -178,20 +213,36 @@ async def generate_storyboard(story_text: str, assets: dict, api_key: str, video
 
         for attempt in range(2):
             try:
-                text = await chat(api_key, effective_sb_system, prompt, max_tokens=5000, provider=provider, model_name=model_name)
-                last_text = text
-                print(f"[分镜] 第{ch_idx+1}章 attempt={attempt} text_len={len(text)} text_head={text[:80].replace(chr(10),' ')}")
-                result = json.loads(clean_json(text))
-                frames = result.get("frames", [])
-                print(f"[分镜] 第{ch_idx+1}章 解析成功 frames={len(frames)}")
+                # 尝试使用结构化输出
+                storyboard_output: StoryboardOutput = await chat_structured(
+                    api_key,
+                    effective_sb_system,
+                    prompt,
+                    response_model=StoryboardOutput,
+                    max_tokens=5000,
+                    provider=provider,
+                    model_name=model_name
+                )
+                frames = [frame.dict() for frame in storyboard_output.frames]
+                print(f"[分镜] 第{ch_idx+1}章 attempt={attempt} 结构化输出成功 frames={len(frames)}")
                 break
             except Exception as e:
-                print(f"[分镜] 第{ch_idx+1}章 attempt={attempt} 失败: {e}")
-                if last_text:
-                    frames = regex_extract_frames(last_text, frame_seq)
-                    print(f"[分镜] 第{ch_idx+1}章 正则兜底 frames={len(frames)}")
-                if frames:
+                print(f"[分镜] 第{ch_idx+1}章 attempt={attempt} 结构化输出失败，回退到旧方法: {e}")
+                try:
+                    text = await chat(api_key, effective_sb_system, prompt, max_tokens=5000, provider=provider, model_name=model_name)
+                    last_text = text
+                    print(f"[分镜] 第{ch_idx+1}章 attempt={attempt} text_len={len(text)} text_head={text[:80].replace(chr(10),' ')}")
+                    result = json.loads(clean_json(text))
+                    frames = result.get("frames", [])
+                    print(f"[分镜] 第{ch_idx+1}章 解析成功 frames={len(frames)}")
                     break
+                except Exception as e2:
+                    print(f"[分镜] 第{ch_idx+1}章 attempt={attempt} 旧方法失败: {e2}")
+                    if last_text:
+                        frames = regex_extract_frames(last_text, frame_seq)
+                        print(f"[分镜] 第{ch_idx+1}章 正则兜底 frames={len(frames)}")
+                    if frames:
+                        break
 
         if not frames:
             print(f"[分镜] 第{ch_idx+1}章彻底失败，跳过")
@@ -227,8 +278,22 @@ async def regenerate_storyboard_item(storyboard: dict, frame_id: str, field: str
         )
         extra_style = "\n".join(filter(None, [visual_style.strip(), sound_style.strip()]))
         effective_sb_system = (extra_style + "\n\n" + STORYBOARD_SYSTEM) if extra_style else STORYBOARD_SYSTEM
-        text = await chat(api_key, effective_sb_system, prompt, max_tokens=2000, provider=provider, model_name=model_name)
-        vp = json.loads(clean_json(text))
+        try:
+            # 尝试使用结构化输出
+            video_prompt_model: VideoPrompt = await chat_structured(
+                api_key,
+                effective_sb_system,
+                prompt,
+                response_model=VideoPrompt,
+                max_tokens=2000,
+                provider=provider,
+                model_name=model_name
+            )
+            vp = video_prompt_model.dict()
+        except Exception as e:
+            print(f"[分镜] 重新生成 video_prompt 结构化输出失败，回退到旧方法: {e}")
+            text = await chat(api_key, effective_sb_system, prompt, max_tokens=2000, provider=provider, model_name=model_name)
+            vp = json.loads(clean_json(text))
         vp = ensure_vp_fields(vp)
         return {"video_prompt": vp}
     else:

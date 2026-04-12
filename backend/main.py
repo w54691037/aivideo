@@ -1,43 +1,61 @@
+"""
+漫剧AI工作室 后端 v2
+主要改动：
+  1. 数据层：全面改用 file_manager v2（分文件存储）
+  2. 流式输出：剧本生成 + 分镜生成支持 SSE
+  3. 批量提炼：TaskQueue 后台执行，/api/tasks/{id} 查询进度
+  4. 视频生成：submit 立即返回，/api/videos/poll/{task_id} 轮询
+"""
+
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional
-import re
-import os, shutil
-import asyncio
-import base64
-import json
-import mimetypes
+import re, os, json, asyncio, base64, mimetypes, uuid, logging
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
-import uuid
 
-from modules.story import generate_story, continue_story
+# ── 模块导入 ──
+from modules.story import (
+    generate_story, continue_story, adapt_chapters_task,
+    ADAPT_PROMPT, _sanitize_adapted,
+)
 from modules.extractor import extract_assets, extract_increment_assets
 from modules.prompt_gen import generate_image_prompts, regenerate_single_prompt
 from modules.storyboard import generate_storyboard, regenerate_storyboard_item
 from modules.style_manager import get_image_style, get_video_style, DEFAULT_STYLE
 from modules.video_model_adapter import (
-    DEFAULT_VIDEO_MODEL,
-    DEFAULT_OUTPUT_ASPECT,
+    DEFAULT_VIDEO_MODEL, DEFAULT_OUTPUT_ASPECT,
     VIDEO_MODEL_PROFILES,
-    normalize_video_model,
-    normalize_output_aspect,
-    get_output_aspect_desc,
-    get_output_aspect_image_size,
-    get_v2_reference_hint,
-    get_storyboard_ref_rules,
+    normalize_video_model, normalize_output_aspect,
+    get_output_aspect_desc, get_output_aspect_image_size,
+    get_v2_reference_hint, get_storyboard_ref_rules,
 )
 from modules.folder_manager import sync_asset_folders, get_folder_structure
 from modules.file_manager import (
-    list_projects, create_project, get_project_data,
-    save_project_data, list_project_images, save_image, delete_project,
+    list_projects, create_project, delete_project,
+    get_project_data, save_project_data,
+    get_meta, get_story, get_assets, get_storyboard, get_settings,
+    get_video_results, save_story, save_assets, save_storyboard,
+    save_settings, patch_settings, save_video_results,
+    prepend_video_result, delete_video_result as fm_delete_video,
+    list_project_images, save_image,
     _stem_to_slot,
 )
+from modules.task_queue import task_queue, TaskStatus
+from modules.video_service import (
+    submit_video_generation, get_video_task,
+    url_to_data_uri,
+)
+from modules.ai_client import chat, chat_stream, clean_json
 
-app = FastAPI(title="漫剧AI工作室", version="2.4.0")
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="漫剧AI工作室", version="3.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -53,193 +71,234 @@ app.mount("/images", StaticFiles(directory=str(PROJECTS_DIR)), name="images")
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 TEMPLATES_DIR.mkdir(exist_ok=True)
 
-# ── 分镜生成 V2 提示词常量 ──
-STORYBOARD_SYSTEM_V2 = """你是专业漫剧分镜导演，擅长将剧本转化为精准的视频分镜提示词。
 
-你必须严格遵守以下提示词写作规则：
-{template_content}
+# ════════════════════════════════════════════════════
+# 管道事件管理器（SSE 实时状态）
+# ════════════════════════════════════════════════════
 
-输出格式要求：
-- 提示词用中文写成一段连贯的镜头语言，像导演在给摄影师说戏
-- 全文必须使用中文，不要夹杂英文单词、英文缩写和英文标点
-- 即使模板规则中出现英文术语，最终输出也要改写为中文表达
-- 不要分项填表，不要用标签，写成自然流动的段落
-- 严格按照规则的要素顺序，核心表达放最前
-- 情绪翻译成具体身体语言，不写形容词
-- 不写负面提示词，用正向精确描述来约束
-- 镜头运动必须说清楚叙事意图
-- 参考图已锁定的外貌造型不重复描述
-- 每格都要明确写出：可听见的人声台词（至少一句，用「」标注）、环境音、特效音
-- 严禁写背景音乐/配乐/BGM/纯音乐；即使模板中提到音乐，也必须改写为台词、环境音和特效音"""
+class PipelineEventManager:
+    """管理每个项目的 SSE 管道事件订阅。"""
 
-GLOBAL_BASE_EXTRACT_PROMPT = """请从以下剧本内容中提取「全局基底」。
+    def __init__(self):
+        # project_id -> list of asyncio.Queue
+        self._subscribers: dict[str, list[asyncio.Queue]] = {}
+        self._lock = asyncio.Lock()
 
-全局基底是所有分镜镜头共享的背景设定，包含：
-- 时代或世界观背景（如：现代都市、架空仙侠、近未来科幻）
-- 主要环境气候特征（如：江南梅雨季、北方干燥冬日）
-- 整体光线基调（如：多用自然侧光、室内暖光为主）
-- 整体色调风格（如：低饱和莫兰迪、高对比霓虹）
+    async def subscribe(self, project_id: str) -> asyncio.Queue:
+        """为指定项目创建订阅队列。"""
+        q = asyncio.Queue(maxsize=128)
+        async with self._lock:
+            if project_id not in self._subscribers:
+                self._subscribers[project_id] = []
+            self._subscribers[project_id].append(q)
+        logger.debug(f"PipelineEventManager: 项目 {project_id} 新增订阅，当前 {len(self._subscribers.get(project_id, []))} 个订阅者")
+        return q
 
-要求：写成一段简洁的中文描述，100字以内，不加标题，不分项，直接输出描述文字。
+    async def unsubscribe(self, project_id: str, q: asyncio.Queue):
+        """移除订阅。"""
+        async with self._lock:
+            if project_id in self._subscribers:
+                try:
+                    self._subscribers[project_id].remove(q)
+                    if not self._subscribers[project_id]:
+                        del self._subscribers[project_id]
+                except ValueError:
+                    pass
 
-剧本内容（节选）：
-{story_text}"""
+    async def publish(self, project_id: str, event: dict):
+        """向指定项目的所有订阅者发布事件。"""
+        async with self._lock:
+            queues = self._subscribers.get(project_id, [])
 
-STORYBOARD_PROMPT_V2 = """全局基底（所有镜头共用，每个镜头提示词里不要重复这些内容）：
-{global_base}
+        if not queues:
+            return
 
-当前提示词模板：【{template_name}】
-目标视频模型：{video_model_label}
-素材引用规则：{model_reference_hint}
-统一输出画幅：{output_aspect_desc}
+        dead_queues = []
+        for q in queues:
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                dead_queues.append(q)
+            except Exception as e:
+                logger.warning(f"PipelineEventManager 发布事件失败: {e}")
 
-剧本章节内容：
-{story_text}
+        if dead_queues:
+            async with self._lock:
+                for dq in dead_queues:
+                    try:
+                        self._subscribers[project_id].remove(dq)
+                    except ValueError:
+                        pass
 
-已确认角色（参考图锁定外貌造型，提示词里不重复描述外貌和服装）：
-{characters}
-
-已确认场景：
-{scenes}
-
-请为这段剧本生成分镜，每个关键剧情节点生成一格。要求：
-1. 每格提示词严格按照【{template_name}】的规则，写成一段连贯的导演语言
-2. 核心表达放最前且篇幅最大，情绪翻译成身体语言，镜头运动绑定叙事意图
-3. 不重复全局基底已描述的内容，不重复参考图已锁定的外貌
-4. 全片统一采用{output_aspect_desc}构图，每格都要体现该画幅约束
-5. 每格200-400字，且必须全中文
-6. 每格必须包含：至少一句台词（「」包裹）+ 人声表现 + 环境音 + 特效音，且不得出现背景音乐/配乐/BGM
-
-输出JSON（只输出JSON，不要任何说明）：
-{{
-  "frames": [
-    {{
-      "id": "frame_001",
-      "sequence": 1,
-      "chapter": "章节名称",
-      "scene_description": "给创作者看的场景说明，30字以内",
-      "video_prompt": "完整视频提示词，中文，连贯导演语言，200-400字，包含统一画幅、人物台词、人声、环境音、特效音，且不含背景音乐",
-      "duration": "建议时长，如：5-7秒",
-      "characters_involved": ["角色id"],
-      "scene_id": "场景id或空字符串"
-    }}
-  ]
-}}"""
+        logger.debug(f"PipelineEventManager: 向项目 {project_id} 的 {len(queues)} 个订阅者发布事件 {event.get('type')}")
 
 
-def get_project_settings(project_id: str) -> dict:
-    data = get_project_data(project_id) or {}
-    ps = data.get("project_settings", {})
-    return {
-        "world_setting": ps.get("world_setting", ""),
-        "visual_style": ps.get("visual_style", ""),
-        "sound_style": ps.get("sound_style", ""),
-        "character_setting": ps.get("character_setting", ""),
+# 全局单例
+pipeline_event_manager = PipelineEventManager()
+
+
+async def publish_pipeline_event(project_id: str, stage: str, status: str, message: str = "", progress: float = None):
+    """发布管道阶段事件。"""
+    event = {
+        "type": "stage_update",
+        "stage": stage,
+        "status": status,
+        "message": message,
+        "timestamp": datetime.now().isoformat()
     }
+    if progress is not None:
+        event["progress"] = progress
+    await pipeline_event_manager.publish(project_id, event)
 
 
-def get_model_config(project_id: str, fallback_key: str = "") -> dict:
-    data = get_project_data(project_id) or {}
-    mc = data.get("model_config", {})
+@app.on_event("startup")
+async def startup():
+    await task_queue.start()
+    logger.info("TaskQueue 已启动")
+
+
+# ════════════════════════════════════════════════════
+# 内部工具函数
+# ════════════════════════════════════════════════════
+
+def _get_model_config(project_id: str, fallback_key: str = "") -> dict:
+    settings = get_settings(project_id)
+    mc = settings.get("model_config", {})
     return {
-        "api_key": mc.get("api_key") or fallback_key,
-        "provider": mc.get("provider") or None,
+        "api_key":    mc.get("api_key") or fallback_key,
+        "provider":   mc.get("provider") or None,
         "model_name": mc.get("model_name") or None,
     }
 
 
-def get_project_video_model(project_id: str) -> str:
+def _get_project_settings(project_id: str) -> dict:
+    settings = get_settings(project_id)
+    ps = settings.get("project_settings", {})
+    return {
+        "world_setting":      ps.get("world_setting", ""),
+        "visual_style":       ps.get("visual_style", ""),
+        "sound_style":        ps.get("sound_style", ""),
+        "character_setting":  ps.get("character_setting", ""),
+    }
+
+
+def _get_video_model(project_id: str) -> str:
+    settings = get_settings(project_id)
+    return normalize_video_model(settings.get("video_model"))
+
+
+def _get_output_aspect(project_id: str) -> str:
+    settings = get_settings(project_id)
+    sb = settings.get("storyboard_settings", {})
+    return normalize_output_aspect(sb.get("output_aspect") or DEFAULT_OUTPUT_ASPECT)
+
+
+def _get_image_size(project_id: str) -> tuple[int, int, str]:
+    aspect = _get_output_aspect(project_id)
+    w, h = get_output_aspect_image_size(aspect)
+    return w, h, aspect
+
+
+def _safe_asset_name(text: str, fallback: str = "asset") -> str:
+    v = (text or "").replace("/", "_").replace("\\", "_").replace(" ", "_").strip("_")
+    return v or fallback
+
+
+def _get_image_slot_url(images: dict, category: str, item_id: str, slot: str = "main") -> str:
+    slots = (images or {}).get(category, {}).get(item_id) or {}
+    if isinstance(slots, str):
+        return slots if slot == "main" else ""
+    if isinstance(slots, dict):
+        if slot in slots:
+            return slots[slot]
+        views = slots.get("views") or {}
+        if isinstance(views, dict) and slot in views:
+            return views[slot]
+    return ""
+
+
+def _pick_scene_main_url(images: dict, scene_id: str) -> str:
+    main = _get_image_slot_url(images, "scenes", scene_id, "main")
+    if main:
+        return main
+    slots = (images or {}).get("scenes", {}).get(scene_id) or {}
+    if isinstance(slots, dict):
+        for k, v in slots.items():
+            if k != "views" and isinstance(v, str) and v:
+                return v
+    return ""
+
+
+def _build_frame_refs(project_id: str, frame: dict) -> dict:
     data = get_project_data(project_id) or {}
-    return normalize_video_model(data.get("video_model"))
+    assets = data.get("assets") or {}
+    images = list_project_images(project_id)
+    settings = get_settings(project_id)
+    locks = settings.get("image_locks") or {}
+    char_locks = locks.get("characters") or {}
+    scene_locks = locks.get("scenes") or {}
+    char_by_id = {c.get("id"): c for c in (assets.get("characters") or [])}
+    scene_by_id = {s.get("id"): s for s in (assets.get("scenes") or [])}
+    lock_view_labels = {"main": "主参考", "front": "正面", "side": "侧面", "back": "背面"}
 
+    char_refs, missing_chars = [], []
+    for cid in frame.get("characters_involved") or []:
+        slot = (char_locks.get(cid) or "").strip()
+        cobj = char_by_id.get(cid) or {}
+        cname = cobj.get("name") or cid
+        if not slot:
+            missing_chars.append(cname)
+            continue
+        url = _get_image_slot_url(images, "characters", cid, slot)
+        label = lock_view_labels.get(slot, slot)
+        if not url:
+            missing_chars.append(f"{cname}（已锁定{label}但无图片）")
+            continue
+        cname_safe = _safe_asset_name(cname, cid)
+        char_refs.append({
+            "kind": "character", "id": cid, "slot": slot,
+            "url": url,
+            "resolvedUrl": url if url.startswith("http") else f"http://localhost:8000{url}",
+            "filename": f"{cid}_{cname_safe}_{label}.png",
+            "label": f"{cname}·{label}",
+        })
 
-def get_project_output_aspect(project_id: str) -> str:
-    data = get_project_data(project_id) or {}
-    sb_settings = data.get("storyboard_settings", {}) if isinstance(data, dict) else {}
-    return normalize_output_aspect(sb_settings.get("output_aspect") or DEFAULT_OUTPUT_ASPECT)
+    scene_id = (frame.get("scene_id") or "").strip()
+    scene_obj = scene_by_id.get(scene_id) or {}
+    scene_name = scene_obj.get("name") or scene_id
 
+    scene_locked = None
+    if scene_id and scene_locks.get(scene_id) == "main":
+        surl = _pick_scene_main_url(images, scene_id)
+        if surl:
+            sname_safe = _safe_asset_name(scene_name, scene_id)
+            scene_locked = {
+                "kind": "scene", "id": scene_id, "slot": "main",
+                "url": surl,
+                "resolvedUrl": surl if surl.startswith("http") else f"http://localhost:8000{surl}",
+                "filename": f"{scene_id}_{sname_safe}_场景.png",
+                "label": f"场景·{scene_name}",
+            }
 
-def get_project_image_size(project_id: str) -> tuple[int, int, str]:
-    output_aspect = get_project_output_aspect(project_id)
-    width, height = get_output_aspect_image_size(output_aspect)
-    return width, height, output_aspect
+    scene_auto = None
+    if scene_id and not scene_locked:
+        surl = _pick_scene_main_url(images, scene_id)
+        if surl:
+            sname_safe = _safe_asset_name(scene_name, scene_id)
+            scene_auto = {
+                "kind": "scene", "id": scene_id, "slot": "main",
+                "url": surl,
+                "resolvedUrl": surl if surl.startswith("http") else f"http://localhost:8000{surl}",
+                "filename": f"{scene_id}_{sname_safe}_场景.png",
+                "label": f"场景·{scene_name}",
+            }
 
-
-def _safe_filename_part(text: str, fallback: str = "video") -> str:
-    part = re.sub(r"[^\w\u4e00-\u9fa5-]+", "_", (text or "").strip())
-    part = re.sub(r"_+", "_", part).strip("_")
-    return part or fallback
-
-
-def _extract_urls_from_obj(obj) -> list[str]:
-    urls: list[str] = []
-    if isinstance(obj, dict):
-        for _k, v in obj.items():
-            urls.extend(_extract_urls_from_obj(v))
-    elif isinstance(obj, list):
-        for item in obj:
-            urls.extend(_extract_urls_from_obj(item))
-    elif isinstance(obj, str):
-        s = obj.strip()
-        if s.startswith("http://") or s.startswith("https://"):
-            urls.append(s)
-    return urls
-
-
-def _extract_video_url_from_text(source_text: str) -> str:
-    txt = (source_text or "").strip()
-    if not txt:
-        return ""
-
-    if txt.startswith("http://") or txt.startswith("https://"):
-        return txt
-
-    try:
-        import json as _json
-        data = _json.loads(txt)
-        urls = _extract_urls_from_obj(data)
-        if urls:
-            video_like = [
-                u for u in urls
-                if re.search(r"\.(mp4|mov|webm|mkv)(\?|$)", u, re.IGNORECASE)
-            ]
-            return video_like[0] if video_like else urls[0]
-    except Exception:
-        pass
-
-    urls = re.findall(r"https?://[^\s\"'<>]+", txt, flags=re.IGNORECASE)
-    if not urls:
-        return ""
-    video_like = [
-        u for u in urls
-        if re.search(r"\.(mp4|mov|webm|mkv)(\?|$)", u, re.IGNORECASE)
-    ]
-    return video_like[0] if video_like else urls[0]
-
-
-def _guess_video_ext(url: str, content_type: str = "") -> str:
-    ct = (content_type or "").lower()
-    if "webm" in ct:
-        return ".webm"
-    if "quicktime" in ct:
-        return ".mov"
-    if "x-matroska" in ct:
-        return ".mkv"
-    if "mp4" in ct:
-        return ".mp4"
-
-    try:
-        path = urlparse(url).path or ""
-    except Exception:
-        path = ""
-    m = re.search(r"\.(mp4|mov|webm|mkv)$", path, flags=re.IGNORECASE)
-    if m:
-        return "." + m.group(1).lower()
-    return ".mp4"
-
-
-def _strip_inline_refs(text: str) -> str:
-    return re.sub(r"@[\w.\-_\u4e00-\u9fa5]+", "", (text or "")).strip()
+    return {
+        "characters":    char_refs,
+        "missing_chars": missing_chars,
+        "scene_locked":  scene_locked,
+        "scene_auto":    scene_auto,
+    }
 
 
 def _normalize_prompt_with_aspect(prompt: str, output_aspect: str) -> str:
@@ -253,143 +312,8 @@ def _normalize_prompt_with_aspect(prompt: str, output_aspect: str) -> str:
     return f"{p}\n{line}" if p else line
 
 
-def _safe_asset_name(text: str, fallback: str = "asset") -> str:
-    v = (text or "").replace("/", "_").replace("\\", "_").replace(" ", "_").strip("_")
-    return v or fallback
-
-
-def _get_image_slot_url(images: dict, category: str, item_id: str, slot: str = "main") -> str:
-    """
-    修复问题10：images 结构已统一为 { slot: url }，直接按 slot 取值。
-    """
-    slots = (images or {}).get(category, {}).get(item_id) or {}
-    if isinstance(slots, str):
-        return slots if slot == "main" else ""
-    if isinstance(slots, dict):
-        # 直接命中
-        if slot in slots:
-            return slots[slot]
-        # 兼容旧结构 { views: { slot: url } }
-        views = slots.get("views") or {}
-        if isinstance(views, dict) and slot in views:
-            return views[slot]
-    return ""
-
-
-def _pick_scene_main_url(images: dict, scene_id: str) -> str:
-    main = _get_image_slot_url(images, "scenes", scene_id, "main")
-    if main:
-        return main
-    slots = (images or {}).get("scenes", {}).get(scene_id) or {}
-    if isinstance(slots, dict):
-        # 取第一个非 views 的值
-        for k, v in slots.items():
-            if k != "views" and isinstance(v, str) and v:
-                return v
-        views = slots.get("views") or {}
-        if isinstance(views, dict):
-            for v in views.values():
-                if isinstance(v, str) and v:
-                    return v
-    return ""
-
-
-async def _url_to_data_uri(url: str) -> str:
-    u = (url or "").strip()
-    if not u:
-        raise HTTPException(400, "缺少参考图 URL")
-
-    content = b""
-    mime = ""
-    if u.startswith("/images/"):
-        rel = u[len("/images/"):]
-        local_path = (PROJECTS_DIR / rel).resolve()
-        base_dir = PROJECTS_DIR.resolve()
-        if not str(local_path).startswith(str(base_dir)):
-            raise HTTPException(400, "参考图路径非法")
-        if not local_path.exists():
-            raise HTTPException(400, f"参考图不存在：{u}")
-        content = local_path.read_bytes()
-        mime = mimetypes.guess_type(str(local_path))[0] or ""
-    elif u.startswith("http://") or u.startswith("https://"):
-        import httpx
-        async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
-            r = await client.get(u)
-        if r.status_code >= 400:
-            raise HTTPException(502, f"读取参考图失败（HTTP {r.status_code}）")
-        content = r.content
-        mime = (r.headers.get("content-type") or "").split(";")[0].strip()
-        if not mime:
-            mime = mimetypes.guess_type(urlparse(u).path or "")[0] or ""
-    else:
-        raise HTTPException(400, "参考图 URL 格式不支持")
-
-    if not mime:
-        mime = "image/png"
-    b64 = base64.b64encode(content).decode("ascii")
-    return f"data:{mime};base64,{b64}"
-
-
-def _extract_task_id_from_obj(obj) -> str:
-    key_candidates = {"task_id", "taskid", "job_id", "jobid", "request_id", "requestid", "id"}
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            key = str(k).strip().lower()
-            if key in key_candidates and isinstance(v, (str, int)):
-                sv = str(v).strip()
-                if sv:
-                    return sv
-        for v in obj.values():
-            got = _extract_task_id_from_obj(v)
-            if got:
-                return got
-    elif isinstance(obj, list):
-        for it in obj:
-            got = _extract_task_id_from_obj(it)
-            if got:
-                return got
-    return ""
-
-
-def _extract_status_from_obj(obj) -> str:
-    status_keys = {"status", "state", "task_status", "taskstate", "phase"}
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            key = str(k).strip().lower()
-            if key in status_keys and isinstance(v, (str, int)):
-                s = str(v).strip().lower()
-                if s:
-                    return s
-        for v in obj.values():
-            got = _extract_status_from_obj(v)
-            if got:
-                return got
-    elif isinstance(obj, list):
-        for it in obj:
-            got = _extract_status_from_obj(it)
-            if got:
-                return got
-    return ""
-
-
-def _status_is_failed(status: str) -> bool:
-    s = (status or "").lower()
-    return any(x in s for x in ["fail", "error", "cancel", "abort", "reject", "expired"])
-
-
-def _status_is_finished(status: str) -> bool:
-    s = (status or "").lower()
-    return any(x in s for x in ["success", "succeed", "done", "complete", "finished"])
-
-
-def _build_status_url(status_endpoint: str, task_id: str) -> str:
-    ep = (status_endpoint or "").strip()
-    if not ep:
-        return ""
-    if "{task_id}" in ep:
-        return ep.replace("{task_id}", task_id)
-    sep = "&" if "?" in ep else "?"
-    return f"{ep}{sep}task_id={task_id}"
+def _strip_inline_refs(text: str) -> str:
+    return re.sub(r"@[\w.\-_\u4e00-\u9fa5]+", "", (text or "")).strip()
 
 
 def _get_frame_prompt_text(frame: dict) -> str:
@@ -401,169 +325,136 @@ def _get_frame_prompt_text(frame: dict) -> str:
     return ""
 
 
-def _build_frame_refs(project_id: str, data: dict, frame: dict) -> dict:
-    assets = data.get("assets") or {}
-    images = list_project_images(project_id)
-    locks = data.get("image_locks") or {}
-    char_locks = locks.get("characters") or {}
-    scene_locks = locks.get("scenes") or {}
-    char_by_id = {c.get("id"): c for c in (assets.get("characters") or [])}
-    scene_by_id = {s.get("id"): s for s in (assets.get("scenes") or [])}
-    lock_view_labels = {"main": "主参考", "front": "正面", "side": "侧面", "back": "背面"}
+# ════════════════════════════════════════════════════
+# 项目管理
+# ════════════════════════════════════════════════════
 
-    char_refs = []
-    missing_chars = []
-    for cid in frame.get("characters_involved") or []:
-        slot = (char_locks.get(cid) or "").strip()
-        cobj = char_by_id.get(cid) or {}
-        cname = cobj.get("name") or cid
-        if not slot:
-            missing_chars.append(cname)
-            continue
-        url = _get_image_slot_url(images, "characters", cid, slot)
-        label = lock_view_labels.get(slot, slot)
-        if not url:
-            missing_chars.append(f"{cname}（已锁定{label}但无图片）")
-            continue
-        filename = f"{cid}_{_safe_asset_name(cname, cid)}_{label}.png"
-        char_refs.append({
-            "kind": "character",
-            "id": cid,
-            "slot": slot,
-            "url": url,
-            "filename": filename,
-            "label": f"{cname}·{label}",
-        })
-
-    scene_id = (frame.get("scene_id") or "").strip()
-    scene_obj = scene_by_id.get(scene_id) or {}
-    scene_name = scene_obj.get("name") or scene_id
-
-    scene_locked = None
-    if scene_id and (scene_locks.get(scene_id) == "main"):
-        surl = _pick_scene_main_url(images, scene_id)
-        if surl:
-            scene_locked = {
-                "kind": "scene",
-                "id": scene_id,
-                "slot": "main",
-                "url": surl,
-                "filename": f"{scene_id}_{_safe_asset_name(scene_name, scene_id)}_场景.png",
-                "label": f"场景·{scene_name}",
-            }
-
-    scene_auto = None
-    if scene_id and not scene_locked:
-        surl = _pick_scene_main_url(images, scene_id)
-        if surl:
-            scene_auto = {
-                "kind": "scene",
-                "id": scene_id,
-                "slot": "main",
-                "url": surl,
-                "filename": f"{scene_id}_{_safe_asset_name(scene_name, scene_id)}_场景.png",
-                "label": f"场景·{scene_name}",
-            }
-
-    return {
-        "characters": char_refs,
-        "missing_chars": missing_chars,
-        "scene_locked": scene_locked,
-        "scene_auto": scene_auto,
-    }
-
-
-async def _save_video_result_item(
-    project_id: str,
-    source_url: str,
-    frame_id: str = "",
-    model: str = "",
-    title: str = "",
-    auto_download: bool = True,
-    task_id: str = "",
-):
-    """
-    修复问题3：下载失败不再抛出异常中断整个请求。
-    先保存记录（含 source_url），自动下载失败时只记录错误信息，
-    不影响视频记录的写入，用户仍能通过 source_url 手动访问。
-    """
-    data = get_project_data(project_id) or {}
-    item = {
-        "id": f"vid_{uuid.uuid4().hex[:10]}",
-        "created_at": datetime.now().isoformat(timespec="seconds"),
-        "frame_id": (frame_id or "").strip(),
-        "model": (model or "").strip(),
-        "title": (title or "").strip(),
-        "task_id": (task_id or "").strip(),
-        "source_url": source_url,
-        "downloaded": False,
-        "local_url": "",
-        "filename": "",
-        "size_bytes": 0,
-        "download_error": "",
-    }
-
-    if auto_download and source_url:
-        try:
-            import httpx
-            videos_dir = PROJECTS_DIR / project_id / "videos"
-            videos_dir.mkdir(parents=True, exist_ok=True)
-            async with httpx.AsyncClient(timeout=300.0, follow_redirects=True) as client:
-                resp = await client.get(source_url)
-            if resp.status_code >= 400:
-                # 下载失败：记录错误但不抛异常，保留 source_url 供前端直接播放
-                item["download_error"] = f"HTTP {resp.status_code}"
-            else:
-                ext = _guess_video_ext(source_url, resp.headers.get("content-type", ""))
-                prefix = _safe_filename_part(title or frame_id or model, "video")
-                filename = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{prefix}{ext}"
-                save_path = videos_dir / filename
-                save_path.write_bytes(resp.content)
-                item["downloaded"] = True
-                item["filename"] = filename
-                item["local_url"] = f"/images/{project_id}/videos/{filename}"
-                item["size_bytes"] = len(resp.content)
-        except Exception as e:
-            # 网络错误等：同样只记录，不影响主流程
-            item["download_error"] = str(e)
-
-    videos = data.setdefault("video_results", [])
-    videos.insert(0, item)
-    save_project_data(project_id, data)
-    return item
-
-
-# ── 项目管理 ──
 @app.get("/api/projects")
-async def get_projects():
+async def api_list_projects():
     return {"projects": list_projects()}
 
+
 @app.post("/api/projects")
-async def new_project(body: dict):
+async def api_create_project(body: dict):
     name = body.get("name", "").strip()
     if not name:
         raise HTTPException(400, "项目名称不能为空")
     return create_project(name)
 
+
 @app.delete("/api/projects/{project_id}")
-async def remove_project(project_id: str):
-    ok = delete_project(project_id)
-    if not ok:
+async def api_delete_project(project_id: str):
+    if not delete_project(project_id):
         raise HTTPException(404, "项目不存在")
     return {"ok": True}
 
+
 @app.get("/api/projects/{project_id}")
-async def get_project(project_id: str):
+async def api_get_project(project_id: str):
     data = get_project_data(project_id)
     if data is None:
         raise HTTPException(404, "项目不存在")
     return data
 
 
-# ── 上传剧本 ──
+# ════════════════════════════════════════════════════
+# 任务队列查询（SSE 进度订阅）
+# ════════════════════════════════════════════════════
+
+@app.get("/api/tasks/{task_id}")
+async def api_get_task(task_id: str):
+    task = task_queue.get(task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    return task.to_dict()
+
+
+@app.get("/api/tasks/{task_id}/stream")
+async def api_task_stream(task_id: str):
+    """SSE：订阅任务进度，任务完成后自动关闭。"""
+    task = task_queue.get(task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+
+    async def event_gen():
+        q = task.subscribe()
+        try:
+            while True:
+                try:
+                    data = await asyncio.wait_for(q.get(), timeout=30)
+                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                    if data.get("status") in (TaskStatus.DONE, TaskStatus.FAILED):
+                        break
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            task.unsubscribe(q)
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+# ════════════════════════════════════════════════════
+# 项目管道事件（SSE 实时状态）
+# ════════════════════════════════════════════════════
+
+@app.get("/api/projects/{project_id}/pipeline-events")
+async def api_project_pipeline_events(project_id: str):
+    """SSE：订阅指定项目的管道阶段状态变化。
+
+    事件格式：
+    {
+        "type": "stage_update",
+        "stage": "story",           # 阶段标识：text-import, story, assets, storyboard, video
+        "status": "running",        # 状态：pending, running, completed, failed
+        "message": "正在生成故事...", # 可选消息
+        "progress": 0.5,            # 可选进度 0-1
+        "timestamp": "2023-01-01T00:00:00Z"
+    }
+    """
+    # 验证项目存在
+    if not (PROJECTS_DIR / project_id).exists():
+        raise HTTPException(404, "项目不存在")
+
+    async def event_gen():
+        q = await pipeline_event_manager.subscribe(project_id)
+        try:
+            # 发送初始状态
+            from modules.file_manager import get_story, get_assets, get_storyboard, get_video_results
+            story = get_story(project_id)
+            assets = get_assets(project_id)
+            storyboard = get_storyboard(project_id)
+            video_results = get_video_results(project_id)
+
+            initial_events = [
+                {"type": "stage_update", "stage": "text-import", "status": "completed" if story else "pending", "timestamp": datetime.now().isoformat()},
+                {"type": "stage_update", "stage": "story", "status": "completed" if story else "pending", "timestamp": datetime.now().isoformat()},
+                {"type": "stage_update", "stage": "assets", "status": "completed" if assets else "pending", "timestamp": datetime.now().isoformat()},
+                {"type": "stage_update", "stage": "storyboard", "status": "completed" if storyboard else "pending", "timestamp": datetime.now().isoformat()},
+                {"type": "stage_update", "stage": "video", "status": "completed" if video_results and len(video_results) > 0 else "pending", "timestamp": datetime.now().isoformat()},
+            ]
+
+            for event in initial_events:
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+            # 持续推送事件
+            while True:
+                try:
+                    event = await asyncio.wait_for(q.get(), timeout=30)
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            await pipeline_event_manager.unsubscribe(project_id, q)
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+# ════════════════════════════════════════════════════
+# 上传剧本
+# ════════════════════════════════════════════════════
+
 def _extract_text_from_file(filename: str, file_bytes: bytes) -> str:
     ext = filename.rsplit(".", 1)[-1].lower()
-
     if ext == "txt":
         for enc in ("utf-8", "gbk", "gb2312", "utf-16"):
             try:
@@ -571,22 +462,14 @@ def _extract_text_from_file(filename: str, file_bytes: bytes) -> str:
             except Exception:
                 continue
         return file_bytes.decode("utf-8", errors="replace")
-
     elif ext == "docx":
         import docx, io
         doc = docx.Document(io.BytesIO(file_bytes))
         return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-
     elif ext == "pdf":
         import pypdf, io
         reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-        pages = []
-        for page in reader.pages:
-            t = page.extract_text()
-            if t:
-                pages.append(t)
-        return "\n".join(pages)
-
+        return "\n".join(p.extract_text() or "" for p in reader.pages)
     else:
         raise HTTPException(400, f"不支持的文件格式：{ext}，请上传 txt / docx / pdf")
 
@@ -606,16 +489,13 @@ CHAPTER_SPLIT_PROMPT = """请将以下剧本内容拆分成章节结构。
   "genre": "题材",
   "synopsis": "简介",
   "chapters": [
-    {
-      "index": 1,
-      "title": "章节标题（无则自拟）",
-      "content": "章节完整内容"
-    }
+    {"index": 1, "title": "章节标题（无则自拟）", "content": "章节完整内容"}
   ]
 }
 
 剧本内容：
 """
+
 
 @app.post("/api/story/upload-script")
 async def upload_script(
@@ -623,9 +503,6 @@ async def upload_script(
     project_name: str = "",
     api_key: str = "",
 ):
-    import json as _json
-    from modules.ai_client import chat, clean_json
-
     file_bytes = await file.read()
     try:
         raw_text = _extract_text_from_file(file.filename or "file.txt", file_bytes)
@@ -635,30 +512,35 @@ async def upload_script(
         raise HTTPException(400, f"文件解析失败：{str(e)}")
 
     if not raw_text.strip():
-        raise HTTPException(400, "文件内容为空，请检查文件")
+        raise HTTPException(400, "文件内容为空")
 
     MAX_CHARS = 15000
     truncated = len(raw_text) > MAX_CHARS
     text_for_ai = raw_text[:MAX_CHARS] if truncated else raw_text
 
-    system = "你是专业的剧本编辑，擅长识别各种格式的剧本章节结构。输出必须是合法JSON，不包含任何其他内容。"
-    prompt = CHAPTER_SPLIT_PROMPT + text_for_ai
-
     try:
-        ai_text = await chat(api_key, system, prompt, max_tokens=8000)
-        story_data = _json.loads(clean_json(ai_text))
+        ai_text = await chat(
+            api_key,
+            "你是专业的剧本编辑，输出必须是合法JSON，不包含任何其他内容。",
+            CHAPTER_SPLIT_PROMPT + text_for_ai,
+            max_tokens=8000,
+        )
+        story_data = json.loads(clean_json(ai_text))
     except Exception as e:
         raise HTTPException(500, f"AI 解析失败：{str(e)}")
 
     chapters = story_data.get("chapters", [])
     if not chapters:
-        raise HTTPException(500, "AI 未能识别出任何章节，请检查文件内容")
+        raise HTTPException(500, "AI 未能识别出任何章节")
 
     title = story_data.get("title", "未命名剧本")
-    full_text = f"《{title}》\n\n"
-    for ch in sorted(chapters, key=lambda c: c.get("index", 0)):
-        ch.setdefault("index", chapters.index(ch) + 1)
-        full_text += f"第{ch['index']}章 {ch.get('title','')}\n\n{ch.get('content','')}\n\n"
+    for i, ch in enumerate(chapters):
+        ch.setdefault("index", i + 1)
+
+    full_text = f"《{title}》\n\n" + "".join(
+        f"第{ch['index']}章 {ch.get('title', '')}\n\n{ch.get('content', '')}\n\n"
+        for ch in sorted(chapters, key=lambda c: c.get("index", 0))
+    )
 
     story_obj = {
         "title": title,
@@ -675,12 +557,10 @@ async def upload_script(
     name = (project_name.strip() or title)[:40]
     project_meta = create_project(name)
     project_id = project_meta["id"]
-
-    data = get_project_data(project_id) or {}
-    data["story"] = story_obj
-    data["assets"] = None
-    data["storyboard"] = None
-    save_project_data(project_id, data)
+    save_story(project_id, story_obj)
+    # 发布管道事件
+    await publish_pipeline_event(project_id, "text-import", "completed", "剧本文件上传完成")
+    await publish_pipeline_event(project_id, "story", "completed", "剧本导入完成")
 
     return {
         "project": project_meta,
@@ -690,170 +570,10 @@ async def upload_script(
     }
 
 
-# ── 风格管理 ──
-class StyleUpdateRequest(BaseModel):
-    project_id: str
-    layer: str
-    rule: str
+# ════════════════════════════════════════════════════
+# 剧本生成（流式 SSE）
+# ════════════════════════════════════════════════════
 
-@app.post("/api/style/update")
-async def update_style(req: StyleUpdateRequest):
-    if req.layer not in ["base", "image", "video"]:
-        raise HTTPException(400, "layer 必须是 base/image/video")
-    data = get_project_data(req.project_id) or {}
-    if "style" not in data:
-        data["style"] = dict(DEFAULT_STYLE)
-    data["style"][req.layer] = req.rule
-    save_project_data(req.project_id, data)
-    return {"style": data["style"]}
-
-@app.get("/api/style/{project_id}")
-async def get_style(project_id: str):
-    data = get_project_data(project_id) or {}
-    return {"style": data.get("style", dict(DEFAULT_STYLE))}
-
-
-# ── 提炼剧本 ──
-DETECT_PROMPT = """请判断以下文本是「小说」还是「剧本」。
-
-小说特征：有大量叙述性文字、心理描写、场景描写，对话占比较少，第三人称或第一人称叙事。
-剧本特征：以场景号开头（如【场景1】INT./EXT.），主要由人物对话和动作指令构成，叙述性文字极少。
-
-只输出一个单词：小说 或 剧本"""
-
-ADAPT_PROMPT = """请将以下章节内容从「小说」格式改编为「影视剧本」格式。
-
-改编规则：
-1. 每个场景用【场景N】标题开头，注明室内/室外·时间·地点
-2. 保留所有对话，格式为：人物名：（动作/状态）对话内容
-3. 场景描述只写镜头能拍到的内容，去掉心理描写和叙述性文字
-4. 动作用括号标注：（她走向窗边）
-5. 保持原有情节和对话，不要删减关键内容
-6. 只输出「改编后的剧本正文」，不要输出"原文/剧本"标题，不要复述原文
-
-章节内容：
-{content}
-
-直接输出剧本内容，不要任何说明："""
-
-
-def _sanitize_adapted_script(text: str) -> str:
-    t = (text or "").strip()
-    if not t:
-        return t
-
-    m_script = re.search(r"(?:^|\n)\s*(?:影视剧本|剧本)(?:部分)?\s*[：:]\s*", t)
-    if m_script:
-        t = t[m_script.end():].strip()
-
-    scene_markers = ["【场景", "场景1", "场景 1", "INT.", "EXT."]
-    first_scene_idx = -1
-    for marker in scene_markers:
-        idx = t.find(marker)
-        if idx != -1 and (first_scene_idx == -1 or idx < first_scene_idx):
-            first_scene_idx = idx
-    if first_scene_idx > 0 and ("原文" in t[:first_scene_idx] or "小说" in t[:first_scene_idx]):
-        t = t[first_scene_idx:].strip()
-
-    return t
-
-class DetectStoryTypeRequest(BaseModel):
-    project_id: str
-    api_key: str
-
-@app.post("/api/story/detect-type")
-async def detect_story_type(req: DetectStoryTypeRequest):
-    from modules.ai_client import chat
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
-        raise HTTPException(400, "请先生成或上传剧本")
-    mc = get_model_config(req.project_id, req.api_key)
-    sample = data["story"].get("full_text", "")[:2000]
-    result = await chat(
-        mc["api_key"], "你是文学编辑，判断文体类型。只输出「小说」或「剧本」两个字之一。",
-        DETECT_PROMPT + "\n\n" + sample,
-        max_tokens=10, provider=mc["provider"], model_name=mc["model_name"]
-    )
-    story_type = "剧本" if "剧本" in result else "小说"
-    data["story"]["story_type"] = story_type
-    save_project_data(req.project_id, data)
-    return {"story_type": story_type}
-
-
-class AdaptChapterRequest(BaseModel):
-    project_id: str
-    chapter_index: int
-    api_key: str
-
-@app.post("/api/story/adapt-chapter")
-async def adapt_chapter(req: AdaptChapterRequest):
-    from modules.ai_client import chat
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
-        raise HTTPException(400, "请先生成或上传剧本")
-    mc = get_model_config(req.project_id, req.api_key)
-    chapters = data["story"].get("chapters", [])
-    ch = next((c for c in chapters if c["index"] == req.chapter_index), None)
-    if not ch:
-        raise HTTPException(404, "章节不存在")
-
-    original_content = ch.get("original_content") or ch.get("content", "")
-    prompt = ADAPT_PROMPT.format(content=original_content[:3000])
-    adapted = await chat(
-        mc["api_key"],
-        "你是专业影视剧本改编师，擅长将小说改写为标准影视剧本格式。",
-        prompt, max_tokens=4000,
-        provider=mc["provider"], model_name=mc["model_name"]
-    )
-
-    cleaned_adapted = _sanitize_adapted_script(adapted)
-    ch["original_content"] = original_content
-    ch["adapted_script"] = cleaned_adapted
-    ch["is_adapted"] = True
-
-    save_project_data(req.project_id, data)
-    return {"chapter_index": req.chapter_index, "adapted_script": cleaned_adapted}
-
-
-class AdaptAllChaptersRequest(BaseModel):
-    project_id: str
-    api_key: str
-
-@app.post("/api/story/adapt-all-chapters")
-async def adapt_all_chapters(req: AdaptAllChaptersRequest):
-    from modules.ai_client import chat
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
-        raise HTTPException(400, "请先生成或上传剧本")
-    mc = get_model_config(req.project_id, req.api_key)
-    chapters = data["story"].get("chapters", [])
-    results = []
-    for ch in chapters:
-        if ch.get("is_adapted"):
-            results.append({"index": ch["index"], "skipped": True})
-            continue
-        original_content = ch.get("original_content") or ch.get("content", "")
-        prompt = ADAPT_PROMPT.format(content=original_content[:3000])
-        try:
-            adapted = await chat(
-                mc["api_key"],
-                "你是专业影视剧本改编师，擅长将小说改写为标准影视剧本格式。",
-                prompt, max_tokens=4000,
-                provider=mc["provider"], model_name=mc["model_name"]
-            )
-            cleaned_adapted = _sanitize_adapted_script(adapted)
-            ch["original_content"] = original_content
-            ch["adapted_script"] = cleaned_adapted
-            ch["is_adapted"] = True
-            results.append({"index": ch["index"], "ok": True})
-        except Exception as e:
-            results.append({"index": ch["index"], "ok": False, "error": str(e)})
-
-    save_project_data(req.project_id, data)
-    return {"results": results}
-
-
-# ── 剧本生成 ──
 class StoryRequest(BaseModel):
     project_id: str
     genre: str
@@ -863,44 +583,170 @@ class StoryRequest(BaseModel):
     total_chapters: int = 20
     api_key: str
 
+
 @app.post("/api/story/generate")
 async def story_generate(req: StoryRequest):
-    data_pre = get_project_data(req.project_id) or {}
-    mc = data_pre.get("model_config", {})
-    _api_key = mc.get("api_key") or req.api_key
-    _provider = mc.get("provider")
-    _model = mc.get("model_name")
-    ps = get_project_settings(req.project_id)
+    """非流式版本（保持向后兼容）。"""
+    settings = get_settings(req.project_id)
+    mc = settings.get("model_config", {})
+    api_key = mc.get("api_key") or req.api_key
+    ps = settings.get("project_settings", {})
+
     result = await generate_story(
         genre=req.genre, theme=req.theme, outline=req.outline,
         chapters=req.chapters, total_chapters=req.total_chapters,
-        api_key=_api_key, provider=_provider, model_name=_model,
-        world_setting=ps["world_setting"]
+        api_key=api_key, provider=mc.get("provider"), model_name=mc.get("model_name"),
+        world_setting=ps.get("world_setting", ""),
     )
-    data = get_project_data(req.project_id) or {}
-    data["story"] = result
-    data["assets"] = None
-    data["storyboard"] = None
-    save_project_data(req.project_id, data)
+    save_story(req.project_id, result)
+    # 清除旧的素材和分镜
+    save_assets(req.project_id, {})
+    save_storyboard(req.project_id, {})
+    # 发布管道事件
+    await publish_pipeline_event(req.project_id, "story", "completed", "剧本生成完成")
+    await publish_pipeline_event(req.project_id, "assets", "pending", "素材已重置")
+    await publish_pipeline_event(req.project_id, "storyboard", "pending", "分镜已重置")
     return result
+
+
+@app.get("/api/story/generate-stream")
+async def story_generate_stream(
+    project_id: str,
+    genre: str,
+    theme: str,
+    outline: str,
+    chapters: int = 3,
+    total_chapters: int = 20,
+    api_key: str = "",
+):
+    """
+    流式剧本生成（SSE）。
+    前端监听 data: {...} 事件，type 字段区分消息类型：
+      chapter_start  → {"type": "chapter_start", "index": 1}
+      chunk          → {"type": "chunk", "text": "..."}
+      chapter_done   → {"type": "chapter_done", "chapter": {...}}
+      done           → {"type": "done", "story": {...}}
+      error          → {"type": "error", "message": "..."}
+    """
+    settings = get_settings(project_id)
+    mc = settings.get("model_config", {})
+    _api_key = mc.get("api_key") or api_key
+    ps = settings.get("project_settings", {})
+    world_setting = ps.get("world_setting", "")
+
+    from modules.story import STORY_SYSTEM, STORY_PROMPT, _generate_one_chapter
+
+    async def event_gen():
+        all_chapters = []
+        meta = {"title": f"{theme}的故事", "synopsis": outline}
+        effective_system = (
+            (world_setting.strip() + "\n\n" + STORY_SYSTEM)
+            if world_setting and world_setting.strip()
+            else STORY_SYSTEM
+        )
+
+        try:
+            for ch_idx in range(chapters):
+                ch_num = ch_idx + 1
+                is_first = ch_idx == 0
+
+                yield f"data: {json.dumps({'type': 'chapter_start', 'index': ch_num}, ensure_ascii=False)}\n\n"
+
+                if is_first:
+                    from modules.story import STORY_PROMPT as _SP
+                    prompt = _SP.format(
+                        genre=genre, theme=theme, outline=outline,
+                        chapters=1, total_chapters=total_chapters,
+                    )
+                else:
+                    prev = all_chapters[-1]
+                    prompt = (
+                        f"继续创作漫画《{meta.get('title','')}》第{ch_num}章。\n\n"
+                        f"题材：{genre}，主题：{theme}\n"
+                        f"上一章结尾摘要：{prev['content'][-300:]}\n\n"
+                        f"请只输出JSON：\n"
+                        f'{{"chapters": [{{"index": {ch_num}, "title": "章节标题", "content": "剧情内容，800字以上"}}]}}'
+                    )
+
+                # 流式接收文本
+                accumulated = ""
+                async for chunk in chat_stream(
+                    _api_key, effective_system, prompt,
+                    max_tokens=5000,
+                    provider=mc.get("provider"),
+                    model_name=mc.get("model_name"),
+                ):
+                    accumulated += chunk
+                    yield f"data: {json.dumps({'type': 'chunk', 'text': chunk}, ensure_ascii=False)}\n\n"
+
+                # 解析章节
+                try:
+                    result = json.loads(clean_json(accumulated))
+                    if is_first:
+                        for k, v in result.items():
+                            if k != "chapters":
+                                meta[k] = v
+                    chs = result.get("chapters") or ([result] if result.get("index") else [])
+                    ch = chs[0] if chs else {"index": ch_num, "title": f"第{ch_num}章", "content": "（生成失败）"}
+                except Exception:
+                    ch = {"index": ch_num, "title": f"第{ch_num}章", "content": accumulated or "（生成失败）"}
+
+                ch["index"] = ch_num
+                ch.setdefault("ending_note", "")
+                all_chapters.append(ch)
+                yield f"data: {json.dumps({'type': 'chapter_done', 'chapter': ch}, ensure_ascii=False)}\n\n"
+
+            # 构建完整结果并保存
+            for i, ch in enumerate(all_chapters):
+                ch["index"] = i + 1
+            full_text = f"《{meta.get('title', '')}》\n\n" + "".join(
+                f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}\n\n"
+                for ch in all_chapters
+            )
+            story = {**meta, "chapters": all_chapters, "full_text": full_text,
+                     "total_chapters_plan": total_chapters}
+            save_story(project_id, story)
+            save_assets(project_id, {})
+            save_storyboard(project_id, {})
+            yield f"data: {json.dumps({'type': 'done', 'story': story}, ensure_ascii=False)}\n\n"
+            # 异步发布管道事件，不阻塞流
+            asyncio.create_task(publish_pipeline_event(project_id, "story", "completed", "剧本生成完成"))
+            asyncio.create_task(publish_pipeline_event(project_id, "assets", "pending", "素材已重置"))
+            asyncio.create_task(publish_pipeline_event(project_id, "storyboard", "pending", "分镜已重置"))
+
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+# ── 续写 ──
 
 class StoryContinueRequest(BaseModel):
     project_id: str
     count: int = 3
     api_key: str
 
+
 @app.post("/api/story/continue")
 async def story_continue(req: StoryContinueRequest):
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
+    story = get_story(req.project_id)
+    if not story:
         raise HTTPException(400, "请先生成剧本")
-    mc = get_model_config(req.project_id, req.api_key)
-    ps = get_project_settings(req.project_id)
-    result = await continue_story(data["story"], req.count, mc["api_key"], provider=mc["provider"], model_name=mc["model_name"], world_setting=ps["world_setting"])
-    data["story"]["chapters"] = result["all_chapters"]
-    data["story"]["full_text"] = result["full_text"]
-    save_project_data(req.project_id, data)
+    mc = _get_model_config(req.project_id, req.api_key)
+    ps = _get_project_settings(req.project_id)
+    result = await continue_story(
+        story, req.count, mc["api_key"],
+        provider=mc["provider"], model_name=mc["model_name"],
+        world_setting=ps["world_setting"],
+    )
+    story["chapters"] = result["all_chapters"]
+    story["full_text"] = result["full_text"]
+    save_story(req.project_id, story)
     return result
+
+
+# ── 重新生成单章 ──
 
 class RegenChapterRequest(BaseModel):
     project_id: str
@@ -908,46 +754,42 @@ class RegenChapterRequest(BaseModel):
     api_key: str
     instruction: str = ""
 
+
 @app.post("/api/story/regen-chapter")
 async def story_regen_chapter(req: RegenChapterRequest):
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
+    story = get_story(req.project_id)
+    if not story:
         raise HTTPException(400, "请先生成剧本")
-    story = data["story"]
     chapters = story.get("chapters", [])
-    mc = get_model_config(req.project_id, req.api_key)
+    mc = _get_model_config(req.project_id, req.api_key)
 
     target = next((ch for ch in chapters if ch["index"] == req.chapter_index), None)
+    if not target:
+        raise HTTPException(404, "章节不存在")
+
     prev_ch = next((ch for ch in chapters if ch["index"] == req.chapter_index - 1), None)
     next_ch = next((ch for ch in chapters if ch["index"] == req.chapter_index + 1), None)
-
+    context = ""
+    if prev_ch:
+        context += f"上一章结尾（第{prev_ch['index']}章《{prev_ch['title']}》）：\n{prev_ch['content'][-300:]}\n\n"
+    if next_ch:
+        context += f"下一章开头（第{next_ch['index']}章《{next_ch['title']}》）：\n{next_ch['content'][:200]}\n\n"
     instruction_text = f"\n特别要求：{req.instruction}" if req.instruction else ""
-    prev_text = f"上一章（第{prev_ch['index']}章《{prev_ch['title']}》）结尾：\n{prev_ch['content'][-300:]}" if prev_ch else ""
-    next_text = f"下一章（第{next_ch['index']}章《{next_ch['title']}》）开头：\n{next_ch['content'][:200]}" if next_ch else ""
 
-    prompt = f"""你是专业漫画编剧。请重新生成漫画《{story.get('title','')}》第{req.chapter_index}章。
+    prompt = (
+        f"请重新生成漫画《{story.get('title','')}》第{req.chapter_index}章。\n\n"
+        f"{context}{instruction_text}\n\n"
+        f"请只输出JSON：\n"
+        f'{{"index": {req.chapter_index}, "title": "章节标题（10字以内）", "content": "详细剧情内容，800字以上"}}'
+    )
 
-{prev_text}
-{next_text}
-{instruction_text}
-
-请只输出这一章的JSON，格式如下，不要输出任何其他内容：
-{{
-  "index": {req.chapter_index},
-  "title": "章节标题（10字以内）",
-  "content": "详细剧情内容，800字以上"
-}}"""
-
-    try:
-        from modules.ai_client import chat, clean_json
-        import json as _json
-        text = await chat(mc["api_key"], "你是专业漫画编剧。", prompt, max_tokens=6000, provider=mc["provider"], model_name=mc["model_name"])
-        new_ch = _json.loads(clean_json(text))
-        if "chapters" in new_ch:
-            new_ch = new_ch["chapters"][0]
-        new_ch["index"] = req.chapter_index
-    except Exception as e:
-        raise HTTPException(500, f"生成失败：{str(e)}")
+    text = await chat(mc["api_key"], "你是专业漫画编剧。输出必须是合法JSON。",
+                      prompt, max_tokens=6000,
+                      provider=mc["provider"], model_name=mc["model_name"])
+    new_ch = json.loads(clean_json(text))
+    if "chapters" in new_ch:
+        new_ch = new_ch["chapters"][0]
+    new_ch["index"] = req.chapter_index
 
     replaced = False
     for i, ch in enumerate(chapters):
@@ -960,43 +802,171 @@ async def story_regen_chapter(req: RegenChapterRequest):
         chapters.sort(key=lambda c: c["index"])
 
     story["chapters"] = chapters
-    story["full_text"] = f"《{story.get('title','')}》\n\n"
-    for ch in sorted(chapters, key=lambda c: c["index"]):
-        story["full_text"] += f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}\n\n"
-
-    stale = data.get("stale_chapters", [])
-    if req.chapter_index not in stale:
-        stale.append(req.chapter_index)
-    data["stale_chapters"] = stale
-
-    save_project_data(req.project_id, data)
+    story["full_text"] = f"《{story.get('title','')}》\n\n" + "".join(
+        f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}\n\n"
+        for ch in sorted(chapters, key=lambda c: c["index"])
+    )
+    save_story(req.project_id, story)
     return new_ch
 
 
-# ── 素材提取 ──
+# ════════════════════════════════════════════════════
+# 剧本提炼（TaskQueue）
+# ════════════════════════════════════════════════════
+
+DETECT_PROMPT = """请判断以下文本是「小说」还是「剧本」。
+小说特征：有大量叙述性文字、心理描写、场景描写，对话占比较少。
+剧本特征：以场景号开头，主要由人物对话和动作指令构成，叙述性文字极少。
+只输出一个单词：小说 或 剧本"""
+
+
+class DetectStoryTypeRequest(BaseModel):
+    project_id: str
+    api_key: str
+
+
+@app.post("/api/story/detect-type")
+async def detect_story_type(req: DetectStoryTypeRequest):
+    story = get_story(req.project_id)
+    if not story:
+        raise HTTPException(400, "请先生成或上传剧本")
+    mc = _get_model_config(req.project_id, req.api_key)
+    sample = story.get("full_text", "")[:2000]
+    result = await chat(
+        mc["api_key"],
+        "你是文学编辑，判断文体类型。只输出「小说」或「剧本」两个字之一。",
+        DETECT_PROMPT + "\n\n" + sample,
+        max_tokens=10, provider=mc["provider"], model_name=mc["model_name"],
+    )
+    story_type = "剧本" if "剧本" in result else "小说"
+    story["story_type"] = story_type
+    save_story(req.project_id, story)
+    return {"story_type": story_type}
+
+
+class AdaptChapterRequest(BaseModel):
+    project_id: str
+    chapter_index: int
+    api_key: str
+
+
+@app.post("/api/story/adapt-chapter")
+async def adapt_chapter(req: AdaptChapterRequest):
+    """单章提炼（同步，快速）。"""
+    story = get_story(req.project_id)
+    if not story:
+        raise HTTPException(400, "请先生成或上传剧本")
+    mc = _get_model_config(req.project_id, req.api_key)
+    chapters = story.get("chapters", [])
+    ch = next((c for c in chapters if c["index"] == req.chapter_index), None)
+    if not ch:
+        raise HTTPException(404, "章节不存在")
+
+    original = ch.get("original_content") or ch.get("content", "")
+    prompt = ADAPT_PROMPT.format(content=original[:3000])
+    adapted = await chat(
+        mc["api_key"],
+        "你是专业影视剧本改编师，擅长将小说改写为标准影视剧本格式。",
+        prompt, max_tokens=4000,
+        provider=mc["provider"], model_name=mc["model_name"],
+    )
+    cleaned = _sanitize_adapted(adapted)
+    ch["original_content"] = original
+    ch["adapted_script"] = cleaned
+    ch["is_adapted"] = True
+    save_story(req.project_id, story)
+    return {"chapter_index": req.chapter_index, "adapted_script": cleaned}
+
+
+class AdaptAllRequest(BaseModel):
+    project_id: str
+    api_key: str
+
+
+@app.post("/api/story/adapt-all-chapters")
+async def adapt_all_chapters(req: AdaptAllRequest):
+    """
+    批量提炼：提交到任务队列，立即返回 task_id。
+    前端通过 /api/tasks/{task_id}/stream 订阅进度。
+    """
+    story = get_story(req.project_id)
+    if not story:
+        raise HTTPException(400, "请先生成或上传剧本")
+    mc = _get_model_config(req.project_id, req.api_key)
+    chapters = story.get("chapters", [])
+
+    async def _task_fn(task):
+        _story = get_story(req.project_id)
+
+        async def on_chapter_done(chapter_index: int, adapted_script: str):
+            s = get_story(req.project_id)
+            if not s:
+                return
+            for ch in s.get("chapters", []):
+                if ch["index"] == chapter_index:
+                    ch["adapted_script"] = adapted_script
+                    ch["is_adapted"] = True
+                    break
+            save_story(req.project_id, s)
+
+        return await adapt_chapters_task(
+            task=task,
+            project_id=req.project_id,
+            chapters=_story.get("chapters", []),
+            api_key=mc["api_key"],
+            provider=mc["provider"],
+            model_name=mc["model_name"],
+            on_chapter_done=on_chapter_done,
+        )
+
+    task = task_queue.submit(
+        name=f"批量提炼：{story.get('title', '')}",
+        coro_fn=_task_fn,
+        total=len(chapters),
+        project_id=req.project_id,
+    )
+    return {"task_id": task.task_id, "total": len(chapters)}
+
+
+# ════════════════════════════════════════════════════
+# 素材提取
+# ════════════════════════════════════════════════════
+
 class ExtractRequest(BaseModel):
     project_id: str
     api_key: str
 
+
 @app.post("/api/assets/extract")
 async def assets_extract(req: ExtractRequest):
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
+    story = get_story(req.project_id)
+    if not story:
         raise HTTPException(400, "请先生成剧本")
-    style = data.get("style", dict(DEFAULT_STYLE))
+    # 发布开始事件
+    await publish_pipeline_event(req.project_id, "assets", "running", "正在提取素材...")
+
+    settings = get_settings(req.project_id)
+    style = settings.get("style", dict(DEFAULT_STYLE))
     image_style = get_image_style(style)
-    story_text = data["story"]["full_text"]
-    mc = get_model_config(req.project_id, req.api_key)
-    assets = await extract_assets(story_text, mc["api_key"], provider=mc["provider"], model_name=mc["model_name"])
-    prompts = await generate_image_prompts(assets, mc["api_key"], image_style, provider=mc["provider"], model_name=mc["model_name"])
+    mc = _get_model_config(req.project_id, req.api_key)
+    previous_assets = get_assets(req.project_id)
+    assets = await extract_assets(
+        story["full_text"], mc["api_key"],
+        provider=mc["provider"], model_name=mc["model_name"],
+    )
+    prompts = await generate_image_prompts(
+        assets, mc["api_key"], image_style,
+        provider=mc["provider"], model_name=mc["model_name"],
+    )
     assets["prompts"] = prompts
-    assets["extracted_chapter_count"] = len(data["story"].get("chapters", []))
-    assets["extracted_chapter_indices"] = [ch["index"] for ch in data["story"].get("chapters", [])]
-    previous_assets = data.get("assets")
-    data["assets"] = assets
-    save_project_data(req.project_id, data)
+    assets["extracted_chapter_count"] = len(story.get("chapters", []))
+    assets["extracted_chapter_indices"] = [ch["index"] for ch in story.get("chapters", [])]
+    save_assets(req.project_id, assets)
     sync_asset_folders(req.project_id, assets, previous_assets)
+    # 发布完成事件
+    await publish_pipeline_event(req.project_id, "assets", "completed", "素材提取完成")
     return assets
+
 
 class RegeneratePromptRequest(BaseModel):
     project_id: str
@@ -1005,46 +975,50 @@ class RegeneratePromptRequest(BaseModel):
     view: Optional[str] = None
     api_key: str
 
+
 @app.post("/api/assets/regenerate-prompt")
 async def regen_prompt(req: RegeneratePromptRequest):
-    data = get_project_data(req.project_id)
-    if not data or not data.get("assets"):
+    assets = get_assets(req.project_id)
+    if not assets:
         raise HTTPException(400, "请先提取素材")
-    style = data.get("style", dict(DEFAULT_STYLE))
+    settings = get_settings(req.project_id)
+    style = settings.get("style", dict(DEFAULT_STYLE))
     image_style = get_image_style(style)
-    assets = data["assets"]
-    new_prompt = await regenerate_single_prompt(assets, req.asset_type, req.asset_id, req.view, req.api_key, image_style)
+    mc = _get_model_config(req.project_id, req.api_key)
+    new_prompt = await regenerate_single_prompt(
+        assets, req.asset_type, req.asset_id, req.view,
+        mc["api_key"], image_style,
+        provider=mc["provider"], model_name=mc["model_name"],
+    )
     if req.asset_type == "character":
         for char in assets["prompts"]["characters"]:
-            if char["character_id"] == req.asset_id:
-                if req.view:
-                    char["views"][req.view] = new_prompt
+            if char["character_id"] == req.asset_id and req.view:
+                char["views"][req.view] = new_prompt
     elif req.asset_type == "scene":
         for scene in assets["prompts"]["scenes"]:
             if scene["scene_id"] == req.asset_id:
                 scene["prompt"] = new_prompt
-    save_project_data(req.project_id, data)
+    save_assets(req.project_id, assets)
     return {"prompt": new_prompt}
 
 
-# ── 图片上传 ──
+# ════════════════════════════════════════════════════
+# 图片管理
+# ════════════════════════════════════════════════════
+
 @app.post("/api/images/upload")
 async def upload_image(
-    project_id: str, category: str, item_id: str,
-    view: Optional[str] = None, file: UploadFile = File(...)
+    project_id: str,
+    category: str,
+    item_id: str,
+    view: Optional[str] = None,
+    file: UploadFile = File(...),
 ):
-    """
-    修复问题10：统一存储路径为 {category}/{item_id}/{slot}.ext
-    文件名直接使用 slot（front/side/back/main），_stem_to_slot 保证读取时能正确映射。
-    """
     path = await save_image(project_id, category, item_id, view, file)
     url = f"/images/{path}"
-
-    data = get_project_data(project_id) or {}
-    assets = data.get("assets") or {}
     slot = view or "main"
 
-    # 构建规范文件名供 @ 引用
+    assets = get_assets(project_id) or {}
     if category == "characters":
         char = next((c for c in assets.get("characters", []) if c["id"] == item_id), None)
         char_name = (char.get("name", "") if char else item_id).replace("/", "_").replace(" ", "_")
@@ -1055,28 +1029,265 @@ async def upload_image(
         scene_name = (scene.get("name", "") if scene else item_id).replace("/", "_").replace(" ", "_")
         filename = f"{item_id}_{scene_name}_场景.png"
 
-    meta = data.setdefault("image_meta", {})
+    settings = get_settings(project_id)
+    meta = settings.setdefault("image_meta", {})
     cat_meta = meta.setdefault(category, {})
     item_meta = cat_meta.setdefault(item_id, {})
     item_meta[slot] = {
         "filename": filename,
         "url": url,
-        "platform_asset_ids": item_meta.get(slot, {}).get("platform_asset_ids", {})
+        "platform_asset_ids": item_meta.get(slot, {}).get("platform_asset_ids", {}),
     }
-    save_project_data(project_id, data)
-
+    save_settings(project_id, settings)
     return {"path": path, "url": url, "filename": filename}
+
 
 @app.get("/api/images/{project_id}")
 async def get_images(project_id: str):
     return list_project_images(project_id)
 
 
-# ── 视频结果管理 ──
+# ── 图片锁定 ──
+
+class LockReferenceImageRequest(BaseModel):
+    project_id: str
+    category: str
+    item_id: str
+    slot: str = ""
+
+
+@app.post("/api/image-locks/reference")
+async def lock_reference_image(req: LockReferenceImageRequest):
+    if req.category not in ("characters", "scenes"):
+        raise HTTPException(400, "category 必须是 characters 或 scenes")
+
+    valid_slots = {"characters": {"main", "front", "side", "back"}, "scenes": {"main"}}
+    slot = (req.slot or "").strip()
+    if slot and slot not in valid_slots[req.category]:
+        raise HTTPException(400, f"{req.category} 的 slot 无效：{slot}")
+
+    settings = get_settings(req.project_id)
+    locks = settings.setdefault("image_locks", {})
+    cat_locks = locks.setdefault(req.category, {})
+
+    if not slot:
+        cat_locks.pop(req.item_id, None)
+        save_settings(req.project_id, settings)
+        return {"ok": True, "image_locks": locks}
+
+    imgs = list_project_images(req.project_id)
+    img_url = _get_image_slot_url(imgs, req.category, req.item_id, slot)
+    if not img_url and req.category == "scenes" and slot == "main":
+        img_url = _pick_scene_main_url(imgs, req.item_id)
+    if not img_url:
+        raise HTTPException(400, f"该槽位（{slot}）暂无图片，无法锁定。请先上传或生成图片。")
+
+    cat_locks[req.item_id] = slot
+    save_settings(req.project_id, settings)
+    return {"ok": True, "image_locks": locks}
+
+
+# ════════════════════════════════════════════════════
+# 即梦生图
+# ════════════════════════════════════════════════════
+
+async def _call_dreamina(prompt: str, img_api_key: str, width: int = 768, height: int = 1024) -> bytes:
+    import httpx as _httpx
+    url = "https://visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31"
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {img_api_key}"}
+    payload = {
+        "req_key": "high_aes_general_v21_L",
+        "prompt": prompt,
+        "model_version": "general_v2.1_L",
+        "width": width, "height": height,
+        "use_sr": True,
+        "return_url": False,
+        "logo_info": {"add_logo": False},
+    }
+    async with _httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(url, headers=headers, json=payload)
+    resp_data = resp.json()
+    if resp_data.get("code") != 10000:
+        msg = resp_data.get("message") or resp_data.get("msg") or json.dumps(resp_data)
+        raise HTTPException(502, f"即梦API错误：{msg}")
+    data_section = resp_data.get("data", {})
+    b64_list = data_section.get("binary_data_base64", [])
+    img_urls = data_section.get("image_urls", [])
+    if b64_list:
+        return base64.b64decode(b64_list[0])
+    elif img_urls:
+        async with _httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.get(img_urls[0])
+        return r.content
+    else:
+        raise HTTPException(502, "即梦API未返回图片数据")
+
+
+def _save_img_and_meta(project_id: str, category: str, item_id: str,
+                        view_or_slot: str, filename: str, img_bytes: bytes) -> str:
+    slot = view_or_slot or "main"
+    ext = Path(filename).suffix.lower() or ".png"
+    save_dir = PROJECTS_DIR / project_id / category / item_id
+    save_dir.mkdir(parents=True, exist_ok=True)
+    save_filename = f"{slot}{ext}"
+    save_path = save_dir / save_filename
+    save_path.write_bytes(img_bytes)
+    rel_url = f"/images/{project_id}/{category}/{item_id}/{save_filename}"
+
+    settings = get_settings(project_id)
+    meta = settings.setdefault("image_meta", {})
+    cat_meta = meta.setdefault(category, {})
+    item_meta = cat_meta.setdefault(item_id, {})
+    item_meta[slot] = {
+        "filename": filename,
+        "url": rel_url,
+        "platform_asset_ids": item_meta.get(slot, {}).get("platform_asset_ids", {}),
+    }
+    save_settings(project_id, settings)
+    return rel_url
+
+
+class GenCharViewRequest(BaseModel):
+    project_id: str
+    character_id: str
+    view: str
+    img_api_key: str
+    style_extra: str = ""
+
+
+@app.post("/api/images/generate-char-view")
+async def generate_char_view(req: GenCharViewRequest):
+    if req.view not in ("front", "side", "back"):
+        raise HTTPException(400, "view 必须是 front / side / back")
+    assets = get_assets(req.project_id)
+    if not assets:
+        raise HTTPException(404, "请先提取素材")
+    char = next((c for c in assets.get("characters", []) if c["id"] == req.character_id), None)
+    if not char:
+        raise HTTPException(404, "角色不存在")
+    char_prompts = assets.get("prompts", {}).get("characters", [])
+    cp = next((p for p in char_prompts if p.get("character_id") == req.character_id), None)
+    if not cp:
+        raise HTTPException(400, "请先生成素材提示词")
+
+    VIEW_LABEL = {"front": "正面", "side": "侧面", "back": "背面"}
+    VIEW_INSTRUCTION = {
+        "front": "full body front view, facing camera directly, symmetrical pose, white background",
+        "side": "full body side view, 90 degree profile, white background",
+        "back": "full body back view, facing away from camera, white background",
+    }
+    base_prompt = cp.get("views", {}).get(req.view, "")
+    if not base_prompt:
+        raise HTTPException(400, f"缺少{VIEW_LABEL[req.view]}提示词")
+
+    settings = get_settings(req.project_id)
+    style = req.style_extra or settings.get("style", {}).get("base", "")
+    img_w, img_h, output_aspect = _get_image_size(req.project_id)
+    aspect_instruction = (
+        "vertical composition, 9:16 frame, subject centered"
+        if output_aspect == "9:16"
+        else "horizontal composition, 16:9 frame, subject centered"
+    )
+    prompt = f"{aspect_instruction}, {VIEW_INSTRUCTION[req.view]}, {base_prompt}"
+    if style:
+        prompt = f"{style}, {prompt}"
+
+    img_bytes = await _call_dreamina(prompt, req.img_api_key, width=img_w, height=img_h)
+    char_name = char.get("name", req.character_id).replace("/", "_").replace(" ", "_")
+    display_filename = f"{req.character_id}_{char_name}_{VIEW_LABEL[req.view]}.png"
+    url = _save_img_and_meta(req.project_id, "characters", req.character_id,
+                              req.view, display_filename, img_bytes)
+    return {"ok": True, "character_id": req.character_id, "view": req.view,
+            "url": url, "filename": display_filename,
+            "output_aspect": output_aspect, "width": img_w, "height": img_h}
+
+
+class GenCharAllViewsRequest(BaseModel):
+    project_id: str
+    character_id: str
+    img_api_key: str
+    style_extra: str = ""
+
+
+@app.post("/api/images/generate-char-all-views")
+async def generate_char_all_views(req: GenCharAllViewsRequest):
+    results = {}
+    for view in ("front", "side", "back"):
+        try:
+            r = await generate_char_view(GenCharViewRequest(
+                project_id=req.project_id, character_id=req.character_id,
+                view=view, img_api_key=req.img_api_key, style_extra=req.style_extra,
+            ))
+            results[view] = {"ok": True, "url": r["url"], "filename": r["filename"]}
+        except Exception as e:
+            results[view] = {"ok": False, "error": str(e)}
+    return {"results": results}
+
+
+class GenSceneImgRequest(BaseModel):
+    project_id: str
+    scene_id: str
+    img_api_key: str
+    style_extra: str = ""
+
+
+@app.post("/api/images/generate-scene")
+async def generate_scene_img(req: GenSceneImgRequest):
+    assets = get_assets(req.project_id)
+    if not assets:
+        raise HTTPException(404, "请先提取素材")
+    scene = next((s for s in assets.get("scenes", []) if s["id"] == req.scene_id), None)
+    if not scene:
+        raise HTTPException(404, "场景不存在")
+    scene_prompts = assets.get("prompts", {}).get("scenes", [])
+    sp = next((p for p in scene_prompts if p.get("scene_id") == req.scene_id), None)
+    if not sp:
+        raise HTTPException(400, "请先生成素材提示词")
+
+    base_prompt = sp.get("prompt", "")
+    if not base_prompt:
+        raise HTTPException(400, "场景提示词为空")
+
+    settings = get_settings(req.project_id)
+    style = req.style_extra or settings.get("style", {}).get("base", "")
+    img_w, img_h, output_aspect = _get_image_size(req.project_id)
+    aspect_instruction = (
+        "vertical composition, 9:16 frame"
+        if output_aspect == "9:16"
+        else "horizontal composition, 16:9 frame"
+    )
+    prompt = f"{aspect_instruction}, wide shot, establishing shot, no characters, scene background only, {base_prompt}"
+    if style:
+        prompt = f"{style}, {prompt}"
+
+    img_bytes = await _call_dreamina(prompt, req.img_api_key, width=img_w, height=img_h)
+    scene_name = scene.get("name", req.scene_id).replace("/", "_").replace(" ", "_")
+    display_filename = f"{req.scene_id}_{scene_name}_场景.png"
+    url = _save_img_and_meta(req.project_id, "scenes", req.scene_id,
+                              "main", display_filename, img_bytes)
+    return {"ok": True, "scene_id": req.scene_id, "url": url, "filename": display_filename,
+            "output_aspect": output_aspect, "width": img_w, "height": img_h}
+
+
+# ════════════════════════════════════════════════════
+# 视频生成（新版：submit + poll）
+# ════════════════════════════════════════════════════
+
 @app.get("/api/videos/{project_id}")
 async def list_video_results(project_id: str):
-    data = get_project_data(project_id) or {}
-    return {"videos": data.get("video_results", [])}
+    return {"videos": get_video_results(project_id)}
+
+
+@app.get("/api/videos/poll/{task_id}")
+async def poll_video_task(task_id: str):
+    """
+    前端定时调用此接口查询视频任务状态。
+    返回 {"status": "polling"|"done"|"failed"|"timeout", "record": {...}}
+    """
+    vtask = get_video_task(task_id)
+    if not vtask:
+        raise HTTPException(404, "任务不存在（可能已过期）")
+    return {"status": vtask.status, "record": vtask.to_record()}
 
 
 class GenerateVideoRequest(BaseModel):
@@ -1088,247 +1299,94 @@ class GenerateVideoRequest(BaseModel):
     video_model_id: str = ""
     status_method: str = "GET"
     auto_download: bool = True
-    poll_interval_seconds: int = 4
+    poll_interval_seconds: int = 5
     poll_timeout_seconds: int = 600
     extra_headers: dict = Field(default_factory=dict)
 
 
 @app.post("/api/videos/generate-frame")
 async def generate_video_from_frame(req: GenerateVideoRequest):
-    """
-    修复问题1：无状态接口时改为警告提示，提交成功但未拿到视频 URL 时
-             保存 task_id 到记录，返回 pending 状态而非直接报错。
-    修复问题2：超时时保存 task_id，返回 pending 状态而非抛异常。
-    修复问题3：下载失败不中断，已移入 _save_video_result_item。
-    """
     data = get_project_data(req.project_id)
     if not data:
         raise HTTPException(404, "项目不存在")
-    storyboard = data.get("storyboard") or {}
+
+    storyboard = get_storyboard(req.project_id) or {}
     frames = storyboard.get("frames") or []
     frame = next((f for f in frames if f.get("id") == req.frame_id), None)
     if not frame:
         raise HTTPException(404, "分镜不存在")
 
-    api_key = (req.video_api_key or "").strip()
-    endpoint = (req.video_endpoint or "").strip()
-    if not api_key:
-        raise HTTPException(400, "视频 API Key 不能为空")
-    if not endpoint:
-        raise HTTPException(400, "视频提交接口不能为空")
-
-    status_method = (req.status_method or "GET").strip().upper()
-    if status_method not in {"GET", "POST"}:
-        raise HTTPException(400, "status_method 仅支持 GET / POST")
-
-    output_aspect = get_project_output_aspect(req.project_id)
-    aspect_profile = {
-        "16:9": {"label": "1080P"},
-        "9:16": {"label": "1080P"},
-    }.get(output_aspect, {"label": "1080P"})
-    video_model = get_project_video_model(req.project_id)
-    refs = _build_frame_refs(req.project_id, data, frame)
+    output_aspect = _get_output_aspect(req.project_id)
+    video_model = _get_video_model(req.project_id)
+    refs = _build_frame_refs(req.project_id, frame)
     raw_prompt = _get_frame_prompt_text(frame)
-    prompt_base = _normalize_prompt_with_aspect(_strip_inline_refs(raw_prompt), output_aspect)
+    prompt = _normalize_prompt_with_aspect(_strip_inline_refs(raw_prompt), output_aspect)
 
-    payload_model_id = (req.video_model_id or "").strip()
-    if not payload_model_id:
-        payload_model_id = "wan2.2-i2v-plus" if video_model == "wan2.2" else "seedance2.0"
+    # 组装引用图列表
+    ref_images = list(refs["characters"])
+    if refs["scene_locked"] or refs["scene_auto"]:
+        ref_images.append(refs["scene_locked"] or refs["scene_auto"])
 
-    if video_model == "wan2.2":
-        primary_ref = refs["scene_locked"] or (refs["characters"][0] if refs["characters"] else None)
-        if not primary_ref:
-            raise HTTPException(400, "Wan 2.2 缺少首帧参考图：请先锁定角色主参考图或场景图")
-        data_uri = await _url_to_data_uri(primary_ref["url"])
-        payload = {
-            "model": payload_model_id,
-            "input": {
-                "prompt": prompt_base,
-                "img_url": data_uri,
-            },
-            "parameters": {
-                "resolution": aspect_profile["label"],
-                "prompt_extend": True,
-            },
-        }
-    else:
-        if refs["missing_chars"]:
-            raise HTTPException(400, f"Seedance 2.0 缺少角色锁定图：{'、'.join(refs['missing_chars'])}")
-        seed_refs = list(refs["characters"])
-        if refs["scene_locked"] or refs["scene_auto"]:
-            seed_refs.append(refs["scene_locked"] or refs["scene_auto"])
-        at_refs = " ".join([f"@{x['filename']}" for x in seed_refs]).strip()
-        prompt = f"{prompt_base}\n{at_refs}".strip() if at_refs else prompt_base
-        payload = {
-            "model": payload_model_id,
-            "input": {"prompt": prompt},
-            "parameters": {
-                "resolution": aspect_profile["label"],
-                "prompt_extend": True,
-            },
-        }
+    # 检查 Seedance 缺少锁定图
+    if video_model != "wan2.2" and refs["missing_chars"]:
+        raise HTTPException(
+            400,
+            f"Seedance 2.0 缺少角色锁定图：{'、'.join(refs['missing_chars'])}",
+        )
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "X-API-Key": api_key,
-        "api-key": api_key,
-        "Content-Type": "application/json",
-    }
-    if isinstance(req.extra_headers, dict):
-        for k, v in req.extra_headers.items():
-            if v is None:
-                continue
-            headers[str(k)] = str(v)
+    async def _on_record_save(record: dict):
+        videos = get_video_results(req.project_id)
+        # 更新或插入
+        idx = next((i for i, v in enumerate(videos) if v.get("id") == record["id"]), -1)
+        if idx >= 0:
+            videos[idx] = record
+        else:
+            videos.insert(0, record)
+        save_video_results(req.project_id, videos)
 
-    import httpx
-    timeout = httpx.Timeout(180.0, connect=30.0)
-    video_url = ""
-    task_id = ""
+        # 发布视频管道事件
+        status = record.get("status")
+        if status in ("completed", "failed"):
+            # 视频任务完成或失败
+            video_status = "completed" if status == "completed" else "failed"
+            message = "视频生成完成" if status == "completed" else f"视频生成失败: {record.get('error', '')}"
+            await publish_pipeline_event(req.project_id, "video", video_status, message)
+        elif status == "running":
+            await publish_pipeline_event(req.project_id, "video", "running", "视频生成中...")
+        # 其他状态如 pending 等忽略
 
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        submit_resp = await client.post(endpoint, headers=headers, json=payload)
+    # 发布视频开始事件
+    await publish_pipeline_event(req.project_id, "video", "running", "开始生成视频...")
 
-        text = submit_resp.text or ""
-        try:
-            submit_json = submit_resp.json()
-        except Exception:
-            submit_json = None
-
-        if submit_resp.status_code >= 400:
-            detail = ""
-            if isinstance(submit_json, dict):
-                detail = str(submit_json.get("detail") or submit_json.get("message") or submit_json.get("msg") or "")
-            if not detail:
-                detail = text[:400] or f"HTTP {submit_resp.status_code}"
-            raise HTTPException(502, f"视频提交失败：{detail}")
-
-        source_blob = json.dumps(submit_json, ensure_ascii=False) if submit_json is not None else text
-        video_url = _extract_video_url_from_text(source_blob)
-        task_id = _extract_task_id_from_obj(submit_json) if submit_json is not None else ""
-
-        # ── 修复问题1：若提交接口没直接返回视频 URL，尝试轮询状态接口 ──
-        if not video_url:
-            status_endpoint = (req.video_status_endpoint or "").strip()
-
-            if not status_endpoint:
-                # 没有配状态接口 → 保存 pending 记录，提示用户手动查询
-                # 不再直接抛异常（原问题：大部分用户必然失败）
-                pending_item = {
-                    "id": f"vid_{uuid.uuid4().hex[:10]}",
-                    "created_at": datetime.now().isoformat(timespec="seconds"),
-                    "frame_id": req.frame_id,
-                    "model": video_model,
-                    "title": f"{frame.get('sequence', '')}_{frame.get('chapter', '')}",
-                    "task_id": task_id,
-                    "source_url": "",
-                    "downloaded": False,
-                    "local_url": "",
-                    "filename": "",
-                    "size_bytes": 0,
-                    "status": "pending",
-                    "status_note": "接口未返回视频URL，请配置状态查询接口后重试，或手动前往平台下载",
-                }
-                videos = data.setdefault("video_results", [])
-                videos.insert(0, pending_item)
-                save_project_data(req.project_id, data)
-                return {
-                    "ok": False,
-                    "pending": True,
-                    "task_id": task_id,
-                    "video": pending_item,
-                    "message": "视频任务已提交，接口未直接返回视频URL。请配置状态查询接口，或前往平台手动下载。",
-                }
-
-            if not task_id:
-                raise HTTPException(502, "未识别到 task_id，无法查询视频状态")
-
-            poll_interval = max(2, min(int(req.poll_interval_seconds or 4), 30))
-            poll_timeout = max(30, min(int(req.poll_timeout_seconds or 600), 3600))
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + poll_timeout
-            status_url = _build_status_url(status_endpoint, task_id)
-
-            while loop.time() < deadline:
-                if status_method == "POST":
-                    q_resp = await client.post(status_url, headers=headers, json={"task_id": task_id})
-                else:
-                    q_resp = await client.get(status_url, headers=headers)
-
-                q_text = q_resp.text or ""
-                try:
-                    q_json = q_resp.json()
-                except Exception:
-                    q_json = None
-
-                if q_resp.status_code >= 400:
-                    raise HTTPException(502, f"查询视频状态失败（HTTP {q_resp.status_code}）")
-
-                blob = json.dumps(q_json, ensure_ascii=False) if q_json is not None else q_text
-                video_url = _extract_video_url_from_text(blob)
-                if video_url:
-                    break
-
-                status_val = _extract_status_from_obj(q_json) if q_json is not None else ""
-                if _status_is_failed(status_val):
-                    raise HTTPException(502, f"视频生成失败，状态：{status_val}")
-                if _status_is_finished(status_val) and not video_url:
-                    raise HTTPException(502, "视频任务已完成，但未返回视频URL")
-                await asyncio.sleep(poll_interval)
-
-            # ── 修复问题2：超时时保存 task_id，返回 pending 而非抛异常 ──
-            if not video_url:
-                pending_item = {
-                    "id": f"vid_{uuid.uuid4().hex[:10]}",
-                    "created_at": datetime.now().isoformat(timespec="seconds"),
-                    "frame_id": req.frame_id,
-                    "model": video_model,
-                    "title": f"{frame.get('sequence', '')}_{frame.get('chapter', '')}",
-                    "task_id": task_id,
-                    "source_url": "",
-                    "downloaded": False,
-                    "local_url": "",
-                    "filename": "",
-                    "size_bytes": 0,
-                    "status": "timeout",
-                    "status_note": f"轮询超时（{poll_timeout}s），task_id 已保存，可稍后手动查询",
-                }
-                videos = data.setdefault("video_results", [])
-                videos.insert(0, pending_item)
-                save_project_data(req.project_id, data)
-                return {
-                    "ok": False,
-                    "pending": True,
-                    "task_id": task_id,
-                    "video": pending_item,
-                    "message": f"视频生成超时，task_id={task_id}，请稍后在平台查询结果。",
-                }
-
-    # ── 下载并保存（失败不中断，见 _save_video_result_item）──
-    item = await _save_video_result_item(
+    result = await submit_video_generation(
         project_id=req.project_id,
-        source_url=video_url,
         frame_id=req.frame_id,
-        model=video_model,
+        prompt=prompt,
+        video_model=video_model,
+        video_api_key=req.video_api_key,
+        video_endpoint=req.video_endpoint,
+        video_status_endpoint=req.video_status_endpoint,
+        payload_model_id=req.video_model_id,
+        output_aspect=output_aspect,
+        ref_images=ref_images,
+        status_method=req.status_method,
+        auto_download=req.auto_download,
+        poll_interval=req.poll_interval_seconds,
+        poll_timeout=req.poll_timeout_seconds,
+        extra_headers=req.extra_headers,
         title=f"{frame.get('sequence', '')}_{frame.get('chapter', '')}",
-        auto_download=bool(req.auto_download),
-        task_id=task_id,
+        on_record_save=_on_record_save,
     )
-    return {
-        "ok": True,
-        "video": item,
-        "source_url": video_url,
-        "task_id": task_id,
-    }
+
+    if not result.get("ok") and result.get("error"):
+        raise HTTPException(502, result["error"])
+
+    return result
 
 
 @app.delete("/api/videos/{project_id}/{video_id}")
 async def delete_video_result(project_id: str, video_id: str):
-    data = get_project_data(project_id)
-    if not data:
-        raise HTTPException(404, "项目不存在")
-
-    videos = data.get("video_results", [])
-    target = next((v for v in videos if v.get("id") == video_id), None)
+    target = fm_delete_video(project_id, video_id)
     if not target:
         raise HTTPException(404, "视频记录不存在")
 
@@ -1336,68 +1394,631 @@ async def delete_video_result(project_id: str, video_id: str):
     if local_url.startswith("/images/"):
         rel = local_url[len("/images/"):]
         file_path = (PROJECTS_DIR / rel).resolve()
-        base_dir = PROJECTS_DIR.resolve()
-        try:
-            if str(file_path).startswith(str(base_dir)) and file_path.exists() and file_path.is_file():
-                file_path.unlink()
-        except Exception:
-            pass
-
-    data["video_results"] = [v for v in videos if v.get("id") != video_id]
-    save_project_data(project_id, data)
+        if str(file_path).startswith(str(PROJECTS_DIR.resolve())):
+            try:
+                if file_path.exists() and file_path.is_file():
+                    file_path.unlink()
+            except Exception:
+                pass
     return {"ok": True}
 
 
-# ── 图片锁定 ──
-class LockReferenceImageRequest(BaseModel):
+# ════════════════════════════════════════════════════
+# 分镜生成（流式 SSE + 非流式兼容）
+# ════════════════════════════════════════════════════
+
+STORYBOARD_SYSTEM_V2 = """你是专业漫剧分镜导演，擅长将剧本转化为精准的视频分镜提示词。
+
+你必须严格遵守以下提示词写作规则：
+{template_content}
+
+输出格式要求：
+- 提示词用中文写成一段连贯的镜头语言，像导演在给摄影师说戏
+- 全文必须使用中文，不要夹杂英文单词、英文缩写和英文标点
+- 不要分项填表，不要用标签，写成自然流动的段落
+- 严格按照规则的要素顺序，核心表达放最前
+- 情绪翻译成具体身体语言，不写形容词
+- 不写负面提示词，用正向精确描述来约束
+- 镜头运动必须说清楚叙事意图
+- 声音设计：每格必须包含可听见的人声台词（至少一句，用「」标注）、环境音、特效音；不写背景音乐/配乐/BGM
+
+【角色外貌铁律 - 违反此规则等于提示词无效】
+参考图已经锁定了角色的全部外貌信息（发型、发色、五官、服装、体型）。
+视频模型会直接从参考图读取外貌，文字再描述外貌只会与参考图产生权重竞争，导致角色形象不稳定。
+因此：禁止在提示词中描述任何角色外貌信息，包括发型、发色、五官、服装、体型、年龄感等。
+提示词只写：这一格镜头里角色在做什么（动作）、表现出什么状态（身体语言）、镜头怎么运动。"""
+
+GLOBAL_BASE_EXTRACT_PROMPT = """请从以下剧本内容中提取「全局基底」。
+
+全局基底是所有分镜镜头共享的背景设定，包含：
+- 时代或世界观背景
+- 主要环境气候特征
+- 整体光线基调
+- 整体色调风格
+
+要求：写成一段简洁的中文描述，100字以内，不加标题，不分项，直接输出描述文字。
+
+剧本内容（节选）：
+{story_text}"""
+
+STORYBOARD_PROMPT_V2 = """全局基底（所有镜头共用，每个镜头提示词里不要重复这些内容）：
+{global_base}
+
+当前提示词模板：【{template_name}】
+目标视频模型：{video_model_label}
+素材引用规则：{model_reference_hint}
+统一输出画幅：{output_aspect_desc}
+
+剧本章节内容：
+{story_text}
+
+本镜头涉及的角色（仅供你理解剧情，禁止把以下任何外貌信息写入提示词）：
+{characters}
+→ 角色外貌由参考图全权负责。提示词里只写角色的动作和身体语言，不写任何外貌。
+
+已确认场景：
+{scenes}
+
+请为这段剧本生成分镜，每个关键剧情节点生成一格。要求：
+1. 每格提示词严格按照【{template_name}】的规则，写成一段连贯的导演语言
+2. 核心表达放最前且篇幅最大，情绪翻译成身体语言，镜头运动绑定叙事意图
+3. 不重复全局基底已描述的内容；角色外貌由参考图锁定，提示词里禁止描述
+4. 全片统一采用{output_aspect_desc}构图，每格都要体现该画幅约束
+5. 每格200-400字，且必须全中文
+6. 每格声音设计：至少一句台词（「」包裹）+ 人声表现 + 环境音 + 特效音，不写背景音乐/配乐/BGM
+
+输出JSON（只输出JSON，不要任何说明）：
+{{
+  "frames": [
+    {{
+      "id": "frame_001",
+      "sequence": 1,
+      "chapter": "章节名称",
+      "scene_description": "给创作者看的场景说明，30字以内",
+      "video_prompt": "完整视频提示词，中文，连贯导演语言，200-400字",
+      "duration": "建议时长，如：5-7秒",
+      "characters_involved": ["角色id"],
+      "scene_id": "场景id或空字符串"
+    }}
+  ]
+}}"""
+
+
+class ExtractGlobalBaseRequest(BaseModel):
     project_id: str
-    category: str
-    item_id: str
-    slot: str = ""
+    api_key: str
 
 
-@app.post("/api/image-locks/reference")
-async def lock_reference_image(req: LockReferenceImageRequest):
-    data = get_project_data(req.project_id) or {}
-    if req.category not in ("characters", "scenes"):
-        raise HTTPException(400, "category 必须是 characters 或 scenes")
-
-    valid_slots = {"characters": {"main", "front", "side", "back"}, "scenes": {"main"}}
-    slot = (req.slot or "").strip()
-    if slot and slot not in valid_slots[req.category]:
-        raise HTTPException(400, f"{req.category} 的 slot 无效：{slot}")
-
-    locks = data.setdefault("image_locks", {})
-    cat_locks = locks.setdefault(req.category, {})
-
-    if not slot:
-        cat_locks.pop(req.item_id, None)
-        save_project_data(req.project_id, data)
-        return {"ok": True, "image_locks": locks}
-
-    # 修复问题10：使用统一的 _get_image_slot_url 验证图片是否存在
-    imgs = list_project_images(req.project_id)
-    img_url = _get_image_slot_url(imgs, req.category, req.item_id, slot)
-
-    # 场景兼容：若 main 槽没直接找到，尝试任意可用图
-    if not img_url and req.category == "scenes" and slot == "main":
-        img_url = _pick_scene_main_url(imgs, req.item_id)
-
-    if not img_url:
-        raise HTTPException(400, f"该槽位（{slot}）暂无图片，无法锁定。请先上传或生成图片。")
-
-    cat_locks[req.item_id] = slot
-    save_project_data(req.project_id, data)
-    return {"ok": True, "image_locks": locks}
+@app.post("/api/storyboard/extract-global-base")
+async def extract_global_base(req: ExtractGlobalBaseRequest):
+    story = get_story(req.project_id)
+    if not story:
+        raise HTTPException(400, "请先生成剧本")
+    mc = _get_model_config(req.project_id, req.api_key)
+    story_text = story.get("full_text", "")[:2000]
+    global_base = await chat(
+        mc["api_key"],
+        "你是专业影视导演助理，输出简洁精准的中文描述。",
+        GLOBAL_BASE_EXTRACT_PROMPT.format(story_text=story_text),
+        max_tokens=300, provider=mc["provider"], model_name=mc["model_name"],
+    )
+    global_base = global_base.strip()
+    settings = get_settings(req.project_id)
+    settings.setdefault("storyboard_settings", {})["global_base"] = global_base
+    save_settings(req.project_id, settings)
+    return {"global_base": global_base}
 
 
-# ── 模板管理 ──
+class StoryboardRequest(BaseModel):
+    project_id: str
+    api_key: str
+    template_name: str = "仿真人写实"
+    global_base: str = ""
+    output_aspect: str = ""
+
+
+# ════════════════════════════════════════════════════
+# 两阶段分镜：Prompt 常量
+# ════════════════════════════════════════════════════
+
+PLAN_SYSTEM = """你是专业漫剧分镜导演，负责在正式生成提示词之前，先制定全片分镜规划方案。
+规划阶段的任务是：看清全局，合理分配节奏，标出关键镜头。
+输出必须是合法JSON，不包含任何其他内容。"""
+
+PLAN_PROMPT = """请为以下漫剧剧本制定分镜规划方案。
+
+剧本标题：{title}
+总章节数：{chapter_count}
+全局基底：{global_base}
+
+角色列表：
+{characters}
+
+场景列表：
+{scenes}
+
+各章节摘要：
+{chapters_summary}
+
+请输出分镜规划JSON：
+{{
+  "total_frames_estimate": 预计总镜头数（整数）,
+  "pacing_note": "整体节奏说明，50字以内，如：前两章铺垫较慢每章3格，第三章高潮密集每章6格",
+  "chapters": [
+    {{
+      "chapter_index": 1,
+      "chapter_title": "章节标题",
+      "frame_count": 该章建议镜头数,
+      "key_frames": ["需要重点处理的关键镜头描述，每条15字以内"],
+      "emotion_arc": "本章情绪弧线，20字以内，如：压抑→爆发→余震",
+      "pacing": "slow|normal|fast"
+    }}
+  ]
+}}"""
+
+FRAME_PROMPT = """根据分镜规划，为以下章节生成具体的视频提示词。
+
+【全局信息（所有镜头共用，提示词里不重复）】
+全局基底：{global_base}
+统一画幅：{output_aspect_desc}
+视频模型：{video_model_label}
+素材引用规则：{model_reference_hint}
+提示词模板：【{template_name}】
+
+【本章规划】
+章节：第{chapter_index}章《{chapter_title}》
+建议镜头数：{frame_count}格
+情绪弧线：{emotion_arc}
+节奏：{pacing_label}
+关键镜头：{key_frames}
+
+【前一章结尾状态（衔接用）】
+{prev_ending}
+
+【本章剧情】
+{chapter_text}
+
+【角色（仅供理解剧情，禁止把外貌写入提示词）】
+{characters}
+→ 外貌由参考图全权负责，提示词只写动作和身体语言
+
+【场景】
+{scenes}
+
+请严格按规划生成 {frame_count} 格分镜，每格提示词按【{template_name}】规则写成连贯导演语言。
+
+输出JSON（只输出JSON）：
+{{
+  "frames": [
+    {{
+      "id": "frame_001",
+      "sequence": {seq_start},
+      "chapter": "{chapter_title}",
+      "scene_description": "给创作者看的场景说明，30字以内",
+      "video_prompt": "完整视频提示词，中文，连贯导演语言，200-400字，禁止描述外貌，必须包含台词「」+人声+环境音+特效音，不写背景音乐",
+      "duration": "建议时长，如：5-8秒",
+      "is_key_frame": false,
+      "characters_involved": ["角色id"],
+      "scene_id": "场景id或空字符串"
+    }}
+  ],
+  "chapter_ending_state": "本章最后一格结束时的画面状态，30字以内，供下一章衔接用"
+}}"""
+
+
+def _build_common_context(project_id: str, req_template: str, req_global_base: str, req_output_aspect: str):
+    """提取分镜生成所需的公共上下文，两阶段共用。"""
+    story = get_story(project_id)
+    if not story:
+        raise HTTPException(400, "请先生成剧本")
+    assets = get_assets(project_id) or {}
+    settings = get_settings(project_id)
+
+    tpl_path = TEMPLATES_DIR / f"{req_template}.txt"
+    template_content = tpl_path.read_text(encoding="utf-8") if tpl_path.exists() else ""
+
+    global_base = req_global_base.strip() or settings.get("storyboard_settings", {}).get("global_base", "")
+    if not global_base:
+        global_base = "（全局基底未设置，AI 将根据剧本内容自行判断）"
+
+    output_aspect = normalize_output_aspect(
+        req_output_aspect or settings.get("storyboard_settings", {}).get("output_aspect")
+    )
+    video_model = _get_video_model(project_id)
+
+    chars = [c for c in assets.get("characters", []) if c and isinstance(c, dict)]
+    scenes = [s for s in assets.get("scenes", []) if s and isinstance(s, dict)]
+    chars_str = "\n".join(f"{c['id']}: {c['name']}（{c.get('role', '')}）" for c in chars) or "暂无"
+    scenes_str = "\n".join(f"{s['id']}: {s['name']}" for s in scenes) or "暂无"
+    chapters = sorted(story.get("chapters", []), key=lambda c: c["index"])
+
+    return {
+        "story": story,
+        "assets": assets,
+        "settings": settings,
+        "template_content": template_content,
+        "global_base": global_base,
+        "output_aspect": output_aspect,
+        "output_aspect_desc": get_output_aspect_desc(output_aspect),
+        "video_model": video_model,
+        "video_model_label": VIDEO_MODEL_PROFILES[video_model]["label"],
+        "model_reference_hint": get_v2_reference_hint(video_model),
+        "chars": chars,
+        "scenes": scenes,
+        "chars_str": chars_str,
+        "scenes_str": scenes_str,
+        "chapters": chapters,
+    }
+
+
+# ── 阶段一：生成分镜规划 ──
+
+@app.post("/api/storyboard/plan")
+async def storyboard_plan(req: StoryboardRequest):
+    """
+    阶段一：生成分镜规划（快速，约10秒）。
+    返回每章建议镜头数、情绪弧线、关键镜头，供用户确认后再生成。
+    """
+    mc = _get_model_config(req.project_id, req.api_key)
+    ctx = _build_common_context(req.project_id, req.template_name, req.global_base, req.output_aspect)
+
+    chapters_summary = "\n".join(
+        f"第{ch['index']}章《{ch['title']}》：{ch.get('content', '')[:150]}..."
+        for ch in ctx["chapters"]
+    )
+
+    prompt = PLAN_PROMPT.format(
+        title=ctx["story"].get("title", ""),
+        chapter_count=len(ctx["chapters"]),
+        global_base=ctx["global_base"],
+        characters=ctx["chars_str"],
+        scenes=ctx["scenes_str"],
+        chapters_summary=chapters_summary,
+    )
+
+    try:
+        text = await chat(
+            mc["api_key"], PLAN_SYSTEM, prompt, max_tokens=3000,
+            provider=mc["provider"], model_name=mc["model_name"],
+        )
+        plan = json.loads(clean_json(text))
+    except Exception as e:
+        raise HTTPException(500, f"规划生成失败：{e}")
+
+    # 持久化规划，供阶段二使用
+    settings = ctx["settings"]
+    settings.setdefault("storyboard_settings", {}).update({
+        "plan": plan,
+        "global_base": ctx["global_base"],
+        "template_name": req.template_name,
+        "output_aspect": ctx["output_aspect"],
+    })
+    save_settings(req.project_id, settings)
+
+    return {
+        "plan": plan,
+        "global_base": ctx["global_base"],
+        "output_aspect": ctx["output_aspect"],
+        "template_name": req.template_name,
+    }
+
+
+# ── 阶段二：按规划生成分镜 ──
+
+class StoryboardGenerateFromPlanRequest(BaseModel):
+    project_id: str
+    api_key: str
+    template_name: str = "仿真人写实"
+    global_base: str = ""
+    output_aspect: str = ""
+    plan: dict = Field(default_factory=dict)  # 用户确认（可能调整过）后的规划
+
+
+@app.post("/api/storyboard/generate-from-plan")
+async def storyboard_generate_from_plan(req: StoryboardGenerateFromPlanRequest):
+    """
+    阶段二：按用户确认的规划逐章生成分镜提示词。
+    每章携带前章结尾状态，保证衔接连贯。
+    通过 TaskQueue 后台执行，前端订阅 /api/tasks/{id}/stream 获取进度。
+    """
+    mc = _get_model_config(req.project_id, req.api_key)
+    ctx = _build_common_context(req.project_id, req.template_name, req.global_base, req.output_aspect)
+
+    plan = req.plan
+    if not plan:
+        # 没有传入规划时，尝试读取上次保存的
+        plan = ctx["settings"].get("storyboard_settings", {}).get("plan", {})
+    if not plan:
+        raise HTTPException(400, "请先生成分镜规划")
+
+    plan_chapters = {ch["chapter_index"]: ch for ch in plan.get("chapters", [])}
+    system = STORYBOARD_SYSTEM_V2.format(template_content=ctx["template_content"])
+    total_chapters = len(ctx["chapters"])
+
+    async def _task_fn(task):
+        all_frames = []
+        frame_seq = 1
+        prev_ending = "无（第一章）"
+        pacing_map = {"slow": "舒缓", "normal": "正常", "fast": "紧张密集"}
+
+        for ch_idx, ch in enumerate(ctx["chapters"]):
+            ch_plan = plan_chapters.get(ch["index"], {})
+            frame_count = ch_plan.get("frame_count", 4)
+            emotion_arc = ch_plan.get("emotion_arc", "")
+            pacing = pacing_map.get(ch_plan.get("pacing", "normal"), "正常")
+            key_frames = "、".join(ch_plan.get("key_frames", [])) or "无特殊要求"
+
+            task.update(
+                progress=ch_idx,
+                message=f"生成第{ch['index']}章《{ch['title']}》（{frame_count}格）...",
+            )
+
+            chapter_text = f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}"
+            prompt = FRAME_PROMPT.format(
+                global_base=ctx["global_base"],
+                output_aspect_desc=ctx["output_aspect_desc"],
+                video_model_label=ctx["video_model_label"],
+                model_reference_hint=ctx["model_reference_hint"],
+                template_name=req.template_name,
+                chapter_index=ch["index"],
+                chapter_title=ch["title"],
+                frame_count=frame_count,
+                emotion_arc=emotion_arc,
+                pacing_label=pacing,
+                key_frames=key_frames,
+                prev_ending=prev_ending,
+                chapter_text=chapter_text[:2000],
+                characters=ctx["chars_str"],
+                scenes=ctx["scenes_str"],
+                seq_start=frame_seq,
+            )
+
+            try:
+                text = await chat(
+                    mc["api_key"], system, prompt, max_tokens=6000,
+                    provider=mc["provider"], model_name=mc["model_name"],
+                )
+                result = json.loads(clean_json(text))
+                frames = result.get("frames", [])
+                prev_ending = result.get("chapter_ending_state", "")
+            except Exception as e:
+                logger.warning(f"第{ch['index']}章分镜生成失败: {e}")
+                frames = []
+                prev_ending = ""
+
+            for frame in frames:
+                frame["id"] = frame.get("id") or f"frame_{frame_seq:03d}"
+                frame["sequence"] = frame_seq
+                frame["chapter"] = ch.get("title", f"第{ch['index']}章")
+                all_frames.append(frame)
+                frame_seq += 1
+
+        storyboard = {
+            "total_frames": len(all_frames),
+            "frames": all_frames,
+            "global_base": ctx["global_base"],
+            "template_name": req.template_name,
+            "generated_chapter_count": total_chapters,
+            "video_model": ctx["video_model"],
+            "output_aspect": ctx["output_aspect"],
+            "plan": plan,
+        }
+        save_storyboard(req.project_id, storyboard)
+
+        settings = get_settings(req.project_id)
+        settings.setdefault("storyboard_settings", {}).update({
+            "global_base": ctx["global_base"],
+            "template_name": req.template_name,
+            "output_aspect": ctx["output_aspect"],
+        })
+        save_settings(req.project_id, settings)
+
+        task.update(progress=total_chapters, message=f"完成，共生成 {len(all_frames)} 格分镜")
+        return storyboard
+
+    task = task_queue.submit(
+        name=f"分镜生成：{ctx['story'].get('title', '')}",
+        coro_fn=_task_fn,
+        total=total_chapters,
+        project_id=req.project_id,
+    )
+    return {"task_id": task.task_id, "total_chapters": total_chapters}
+
+
+# ── 保留原接口（向后兼容，内部走两阶段逻辑）──
+
+@app.post("/api/storyboard/generate")
+async def storyboard_generate(req: StoryboardRequest):
+    """
+    向后兼容接口：自动规划 + 生成，不需要用户介入确认。
+    新前端请使用 /plan → 用户确认 → /generate-from-plan 两步流程。
+    """
+    mc = _get_model_config(req.project_id, req.api_key)
+    ctx = _build_common_context(req.project_id, req.template_name, req.global_base, req.output_aspect)
+    # 发布开始事件
+    await publish_pipeline_event(req.project_id, "storyboard", "running", "正在生成分镜...")
+
+    # 自动规划
+    chapters_summary = "\n".join(
+        f"第{ch['index']}章《{ch['title']}》：{ch.get('content', '')[:150]}..."
+        for ch in ctx["chapters"]
+    )
+    try:
+        plan_text = await chat(
+            mc["api_key"], PLAN_SYSTEM,
+            PLAN_PROMPT.format(
+                title=ctx["story"].get("title", ""),
+                chapter_count=len(ctx["chapters"]),
+                global_base=ctx["global_base"],
+                characters=ctx["chars_str"],
+                scenes=ctx["scenes_str"],
+                chapters_summary=chapters_summary,
+            ),
+            max_tokens=3000, provider=mc["provider"], model_name=mc["model_name"],
+        )
+        plan = json.loads(clean_json(plan_text))
+    except Exception as e:
+        logger.warning(f"自动规划失败，使用默认规划: {e}")
+        plan = {
+            "chapters": [
+                {"chapter_index": ch["index"], "chapter_title": ch["title"],
+                 "frame_count": 4, "key_frames": [], "emotion_arc": "", "pacing": "normal"}
+                for ch in ctx["chapters"]
+            ]
+        }
+
+    plan_chapters = {ch["chapter_index"]: ch for ch in plan.get("chapters", [])}
+    system = STORYBOARD_SYSTEM_V2.format(template_content=ctx["template_content"])
+    pacing_map = {"slow": "舒缓", "normal": "正常", "fast": "紧张密集"}
+    all_frames = []
+    frame_seq = 1
+    prev_ending = "无（第一章）"
+
+    for ch in ctx["chapters"]:
+        ch_plan = plan_chapters.get(ch["index"], {})
+        frame_count = ch_plan.get("frame_count", 4)
+        emotion_arc = ch_plan.get("emotion_arc", "")
+        pacing = pacing_map.get(ch_plan.get("pacing", "normal"), "正常")
+        key_frames = "、".join(ch_plan.get("key_frames", [])) or "无特殊要求"
+
+        chapter_text = f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}"
+        prompt = FRAME_PROMPT.format(
+            global_base=ctx["global_base"],
+            output_aspect_desc=ctx["output_aspect_desc"],
+            video_model_label=ctx["video_model_label"],
+            model_reference_hint=ctx["model_reference_hint"],
+            template_name=req.template_name,
+            chapter_index=ch["index"],
+            chapter_title=ch["title"],
+            frame_count=frame_count,
+            emotion_arc=emotion_arc,
+            pacing_label=pacing,
+            key_frames=key_frames,
+            prev_ending=prev_ending,
+            chapter_text=chapter_text[:2000],
+            characters=ctx["chars_str"],
+            scenes=ctx["scenes_str"],
+            seq_start=frame_seq,
+        )
+        try:
+            text = await chat(
+                mc["api_key"], system, prompt, max_tokens=6000,
+                provider=mc["provider"], model_name=mc["model_name"],
+            )
+            result = json.loads(clean_json(text))
+            frames = result.get("frames", [])
+            prev_ending = result.get("chapter_ending_state", "")
+        except Exception as e:
+            logger.warning(f"分镜章节{ch['index']}生成失败: {e}")
+            frames = []
+            prev_ending = ""
+
+        for frame in frames:
+            frame["id"] = frame.get("id") or f"frame_{frame_seq:03d}"
+            frame["sequence"] = frame_seq
+            frame["chapter"] = ch.get("title", f"第{ch['index']}章")
+            all_frames.append(frame)
+            frame_seq += 1
+
+    storyboard = {
+        "total_frames": len(all_frames),
+        "frames": all_frames,
+        "global_base": ctx["global_base"],
+        "template_name": req.template_name,
+        "generated_chapter_count": len(ctx["chapters"]),
+        "video_model": ctx["video_model"],
+        "output_aspect": ctx["output_aspect"],
+        "plan": plan,
+    }
+    save_storyboard(req.project_id, storyboard)
+    # 发布完成事件
+    await publish_pipeline_event(req.project_id, "storyboard", "completed", "分镜生成完成")
+
+    settings = ctx["settings"]
+    settings.setdefault("storyboard_settings", {}).update({
+        "global_base": ctx["global_base"],
+        "template_name": req.template_name,
+        "output_aspect": ctx["output_aspect"],
+    })
+    save_settings(req.project_id, settings)
+    return storyboard
+
+
+class RegenFrameV2Request(BaseModel):
+    project_id: str
+    frame_id: str
+    api_key: str
+    template_name: str = "仿真人写实"
+    global_base: str = ""
+    output_aspect: str = ""
+
+
+@app.post("/api/storyboard/regenerate-frame-v2")
+async def regen_frame_v2(req: RegenFrameV2Request):
+    storyboard = get_storyboard(req.project_id)
+    if not storyboard:
+        raise HTTPException(400, "请先生成分镜")
+    mc = _get_model_config(req.project_id, req.api_key)
+    frame = next((f for f in storyboard["frames"] if f["id"] == req.frame_id), None)
+    if not frame:
+        raise HTTPException(404, "分镜帧不存在")
+
+    tpl_path = TEMPLATES_DIR / f"{req.template_name}.txt"
+    template_content = tpl_path.read_text(encoding="utf-8") if tpl_path.exists() else ""
+
+    assets = get_assets(req.project_id) or {}
+    chars = [c for c in assets.get("characters", []) if c and isinstance(c, dict)]
+    scenes = [s for s in assets.get("scenes", []) if s and isinstance(s, dict)]
+    chars_str = "\n".join(f"{c['id']}: {c['name']}（{c.get('role','')}）" for c in chars) or "暂无"
+    scenes_str = "\n".join(f"{s['id']}: {s['name']}" for s in scenes) or "暂无"
+
+    video_model = _get_video_model(req.project_id)
+    video_model_label = VIDEO_MODEL_PROFILES[video_model]["label"]
+    model_reference_hint = get_v2_reference_hint(video_model)
+    output_aspect = normalize_output_aspect(req.output_aspect or _get_output_aspect(req.project_id))
+    output_aspect_desc = get_output_aspect_desc(output_aspect)
+
+    system = STORYBOARD_SYSTEM_V2.format(template_content=template_content)
+    prompt = (
+        f"请重新生成以下分镜的视频提示词。\n\n"
+        f"全局基底：{req.global_base or '未设置'}\n"
+        f"模板：【{req.template_name}】\n"
+        f"目标视频模型：{video_model_label}\n"
+        f"素材引用规则：{model_reference_hint}\n"
+        f"统一输出画幅：{output_aspect_desc}\n"
+        f"场景说明：{frame.get('scene_description', '')}\n\n"
+        f"本镜头涉及的角色（仅供理解剧情，禁止把外貌信息写入提示词）：{chars_str}\n"
+        f"已有场景：{scenes_str}\n\n"
+        f"核心要求：\n"
+        f"- 角色外貌由参考图全权负责，提示词里禁止描述发型、发色、五官、服装、体型等任何外貌信息\n"
+        f"- 只写角色在这一格里的动作和身体语言\n"
+        f"- 声音设计：必须包含至少一句人物台词（「」）、人声状态、环境音、特效音；不写背景音乐/配乐/BGM\n\n"
+        f"只输出新的video_prompt文字，不要JSON包装，不要任何说明，且只用中文。"
+    )
+
+    new_prompt = await chat(
+        mc["api_key"], system, prompt, max_tokens=1000,
+        provider=mc["provider"], model_name=mc["model_name"],
+    )
+    frame["video_prompt"] = new_prompt.strip()
+    for i, f in enumerate(storyboard["frames"]):
+        if f["id"] == req.frame_id:
+            storyboard["frames"][i]["video_prompt"] = new_prompt.strip()
+            break
+    storyboard["output_aspect"] = output_aspect
+    save_storyboard(req.project_id, storyboard)
+    return {"video_prompt": new_prompt.strip()}
+
+
+# ════════════════════════════════════════════════════
+# 模板管理
+# ════════════════════════════════════════════════════
+
 @app.get("/api/templates")
 async def list_templates():
-    templates = []
-    for p in sorted(TEMPLATES_DIR.glob("*.txt")):
-        templates.append({"name": p.stem, "filename": p.name})
-    return {"templates": templates}
+    return {"templates": [{"name": p.stem, "filename": p.name}
+                          for p in sorted(TEMPLATES_DIR.glob("*.txt"))]}
+
 
 @app.get("/api/templates/{name}")
 async def get_template(name: str):
@@ -1406,14 +2027,16 @@ async def get_template(name: str):
         raise HTTPException(404, f"模板 {name} 不存在")
     return {"name": name, "content": path.read_text(encoding="utf-8")}
 
+
 class TemplateSaveRequest(BaseModel):
     content: str
 
+
 @app.put("/api/templates/{name}")
-async def save_template(name: str, req: TemplateSaveRequest):
-    path = TEMPLATES_DIR / f"{name}.txt"
-    path.write_text(req.content, encoding="utf-8")
+async def save_template_api(name: str, req: TemplateSaveRequest):
+    (TEMPLATES_DIR / f"{name}.txt").write_text(req.content, encoding="utf-8")
     return {"ok": True, "name": name}
+
 
 @app.post("/api/templates/{name}/create")
 async def create_template(name: str):
@@ -1428,234 +2051,21 @@ async def create_template(name: str):
     return {"ok": True, "name": name}
 
 
-# ── 全局基底提取 ──
-class ExtractGlobalBaseRequest(BaseModel):
-    project_id: str
-    api_key: str
+# ════════════════════════════════════════════════════
+# 模型 & 视频模型配置
+# ════════════════════════════════════════════════════
 
-@app.post("/api/storyboard/extract-global-base")
-async def extract_global_base(req: ExtractGlobalBaseRequest):
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
-        raise HTTPException(400, "请先生成剧本")
-    from modules.ai_client import chat
-    mc = get_model_config(req.project_id, req.api_key)
-    story_text = data["story"].get("full_text", "")[:2000]
-    prompt = GLOBAL_BASE_EXTRACT_PROMPT.format(story_text=story_text)
-    global_base = await chat(
-        mc["api_key"], "你是专业影视导演助理，输出简洁精准的中文描述。",
-        prompt, max_tokens=300,
-        provider=mc["provider"], model_name=mc["model_name"]
-    )
-    global_base = global_base.strip()
-    data.setdefault("storyboard_settings", {})["global_base"] = global_base
-    save_project_data(req.project_id, data)
-    return {"global_base": global_base}
-
-
-# ── 分镜重新生成单帧（V2）──
-class RegenFrameV2Request(BaseModel):
-    project_id: str
-    frame_id: str
-    api_key: str
-    template_name: str = "仿真人写实"
-    global_base: str = ""
-    output_aspect: str = ""
-
-@app.post("/api/storyboard/regenerate-frame-v2")
-async def regen_frame_v2(req: RegenFrameV2Request):
-    data = get_project_data(req.project_id)
-    if not data or not data.get("storyboard"):
-        raise HTTPException(400, "请先生成分镜")
-    from modules.ai_client import chat
-    mc = get_model_config(req.project_id, req.api_key)
-    storyboard = data["storyboard"]
-    frame = next((f for f in storyboard["frames"] if f["id"] == req.frame_id), None)
-    if not frame:
-        raise HTTPException(404, "分镜帧不存在")
-
-    tpl_path = TEMPLATES_DIR / f"{req.template_name}.txt"
-    template_content = tpl_path.read_text(encoding="utf-8") if tpl_path.exists() else ""
-
-    assets = data.get("assets", {})
-    chars = [c for c in assets.get("characters", []) if c and isinstance(c, dict)]
-    scenes = [s for s in assets.get("scenes", []) if s and isinstance(s, dict)]
-    chars_str = "\n".join(f"{c['id']}: {c['name']}（{c.get('role','')}）" for c in chars) or "暂无"
-    scenes_str = "\n".join(f"{s['id']}: {s['name']}" for s in scenes) or "暂无"
-    video_model = get_project_video_model(req.project_id)
-    video_model_label = VIDEO_MODEL_PROFILES[video_model]["label"]
-    model_reference_hint = get_v2_reference_hint(video_model)
-    output_aspect = normalize_output_aspect(
-        req.output_aspect or data.get("storyboard_settings", {}).get("output_aspect")
-    )
-    output_aspect_desc = get_output_aspect_desc(output_aspect)
-    data.setdefault("storyboard_settings", {})["output_aspect"] = output_aspect
-
-    system = STORYBOARD_SYSTEM_V2.format(template_content=template_content)
-    prompt = f"""请重新生成以下分镜的视频提示词。
-
-全局基底：{req.global_base or "未设置"}
-模板：【{req.template_name}】
-目标视频模型：{video_model_label}
-素材引用规则：{model_reference_hint}
-统一输出画幅：{output_aspect_desc}
-场景说明：{frame.get("scene_description", "")}
-已有角色：{chars_str}
-已有场景：{scenes_str}
-
-硬性声音要求：
-- 必须包含至少一句人物台词（使用「」）
-- 必须写出人声状态、环境音、特效音
-- 禁止背景音乐/配乐/BGM/纯音乐
-
-只输出新的video_prompt文字，不要JSON包装，不要任何说明，且只用中文。"""
-
-    new_prompt = await chat(
-        mc["api_key"], system, prompt, max_tokens=1000,
-        provider=mc["provider"], model_name=mc["model_name"]
-    )
-    frame["video_prompt"] = new_prompt.strip()
-
-    for i, f in enumerate(storyboard["frames"]):
-        if f["id"] == req.frame_id:
-            storyboard["frames"][i]["video_prompt"] = new_prompt.strip()
-            break
-    storyboard["output_aspect"] = output_aspect
-    save_project_data(req.project_id, data)
-    return {"video_prompt": new_prompt.strip()}
-
-
-# ── 分镜生成（V2）──
-class StoryboardRequest(BaseModel):
-    project_id: str
-    api_key: str
-    template_name: str = "仿真人写实"
-    global_base: str = ""
-    output_aspect: str = ""
-
-@app.post("/api/storyboard/generate")
-async def storyboard_generate(req: StoryboardRequest):
-    """
-    修复问题9：后端补充全局基底空值降级处理，并在 prompt 中明确标记。
-    原前端已有校验，此处为防止直接 API 调用时的降级兜底。
-    """
-    import json as _json
-    from modules.ai_client import chat, clean_json
-
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
-        raise HTTPException(400, "请先生成剧本")
-
-    mc = get_model_config(req.project_id, req.api_key)
-    story = data["story"]
-    assets = data.get("assets", {})
-
-    tpl_path = TEMPLATES_DIR / f"{req.template_name}.txt"
-    template_content = tpl_path.read_text(encoding="utf-8") if tpl_path.exists() else ""
-
-    global_base = req.global_base.strip()
-    if not global_base:
-        global_base = data.get("storyboard_settings", {}).get("global_base", "")
-    # 兜底：全局基底为空时给出明确提示，不让 AI 凭空猜测
-    if not global_base:
-        global_base = "（全局基底未设置，请在生成前填写，AI 将根据剧本内容自行判断基本环境基调）"
-
-    data.setdefault("storyboard_settings", {})["global_base"] = global_base
-    data["storyboard_settings"]["template_name"] = req.template_name
-    output_aspect = normalize_output_aspect(
-        req.output_aspect or data["storyboard_settings"].get("output_aspect")
-    )
-    data["storyboard_settings"]["output_aspect"] = output_aspect
-    output_aspect_desc = get_output_aspect_desc(output_aspect)
-
-    chars = [c for c in assets.get("characters", []) if c and isinstance(c, dict)]
-    scenes = [s for s in assets.get("scenes", []) if s and isinstance(s, dict)]
-    chars_str = "\n".join(f"{c['id']}: {c['name']}（{c.get('role','')}）" for c in chars) or "暂无"
-    scenes_str = "\n".join(f"{s['id']}: {s['name']}" for s in scenes) or "暂无"
-    video_model = get_project_video_model(req.project_id)
-    video_model_label = VIDEO_MODEL_PROFILES[video_model]["label"]
-    model_reference_hint = get_v2_reference_hint(video_model)
-
-    system = STORYBOARD_SYSTEM_V2.format(template_content=template_content)
-
-    chapters = sorted(story.get("chapters", []), key=lambda c: c["index"])
-    all_frames = []
-    frame_seq = 1
-
-    for ch in chapters:
-        chapter_text = f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}"
-        prompt = STORYBOARD_PROMPT_V2.format(
-            global_base=global_base,
-            template_name=req.template_name,
-            video_model_label=video_model_label,
-            model_reference_hint=model_reference_hint,
-            output_aspect_desc=output_aspect_desc,
-            story_text=chapter_text[:2000],
-            characters=chars_str,
-            scenes=scenes_str,
-        )
-        try:
-            text = await chat(mc["api_key"], system, prompt, max_tokens=6000,
-                              provider=mc["provider"], model_name=mc["model_name"])
-            result = _json.loads(clean_json(text))
-            frames = result.get("frames", [])
-        except Exception as e:
-            print(f"[分镜V2] 章节{ch['index']}解析失败: {e}")
-            frames = []
-
-        for frame in frames:
-            frame["id"] = frame.get("id") or f"frame_{frame_seq:03d}"
-            frame["sequence"] = frame_seq
-            frame["chapter"] = ch.get("title", f"第{ch['index']}章")
-            all_frames.append(frame)
-            frame_seq += 1
-
-    storyboard = {
-        "total_frames": len(all_frames),
-        "frames": all_frames,
-        "global_base": global_base,
-        "template_name": req.template_name,
-        "generated_chapter_count": len(chapters),
-        "storyboard_chapter_indices": [ch["index"] for ch in chapters],
-        "video_model": video_model,
-        "output_aspect": output_aspect,
-    }
-    data["storyboard"] = storyboard
-    save_project_data(req.project_id, data)
-    return storyboard
-
-
-# ── 模型配置 ──
 @app.get("/api/models")
 async def get_models():
     from modules.ai_client import PROVIDERS
     return {"providers": PROVIDERS}
 
+
 @app.get("/api/video-models")
 async def get_video_models():
-    return {
-        "default_model": DEFAULT_VIDEO_MODEL,
-        "models": list(VIDEO_MODEL_PROFILES.values()),
-    }
+    return {"default_model": DEFAULT_VIDEO_MODEL,
+            "models": list(VIDEO_MODEL_PROFILES.values())}
 
-class VideoModelConfigRequest(BaseModel):
-    project_id: str
-    video_model: str
-    output_aspect: Optional[str] = None
-
-@app.post("/api/video-model-config")
-async def save_video_model_config(req: VideoModelConfigRequest):
-    data = get_project_data(req.project_id) or {}
-    data["video_model"] = normalize_video_model(req.video_model)
-    if req.output_aspect is not None:
-        data.setdefault("storyboard_settings", {})["output_aspect"] = normalize_output_aspect(req.output_aspect)
-    save_project_data(req.project_id, data)
-    return {
-        "video_model": data["video_model"],
-        "output_aspect": normalize_output_aspect(
-            data.get("storyboard_settings", {}).get("output_aspect")
-        ),
-    }
 
 class ModelConfigRequest(BaseModel):
     project_id: str
@@ -1665,24 +2075,49 @@ class ModelConfigRequest(BaseModel):
     img_provider: str = ""
     img_api_key: str = ""
 
+
 @app.post("/api/model-config")
 async def save_model_config(req: ModelConfigRequest):
     from modules.ai_client import PROVIDERS
     if req.provider not in PROVIDERS:
         raise HTTPException(400, f"不支持的模型：{req.provider}")
-    data = get_project_data(req.project_id) or {}
-    data["model_config"] = {
-        "provider": req.provider,
-        "model_name": req.model_name,
+    mc = {
+        "provider": req.provider, "model_name": req.model_name,
         "api_key": req.api_key,
-        "img_provider": req.img_provider,
-        "img_api_key": req.img_api_key
+        "img_provider": req.img_provider, "img_api_key": req.img_api_key,
     }
-    save_project_data(req.project_id, data)
-    return {"model_config": data["model_config"]}
+    patch_settings(req.project_id, {"model_config": mc})
+    return {"model_config": mc}
+
+
+class VideoModelConfigRequest(BaseModel):
+    project_id: str
+    video_model: str
+    output_aspect: Optional[str] = None
+
+
+@app.post("/api/video-model-config")
+async def save_video_model_config(req: VideoModelConfigRequest):
+    vm = normalize_video_model(req.video_model)
+    patch: dict = {"video_model": vm}
+    if req.output_aspect is not None:
+        oa = normalize_output_aspect(req.output_aspect)
+        settings = get_settings(req.project_id)
+        sb = settings.get("storyboard_settings", {})
+        sb["output_aspect"] = oa
+        patch["storyboard_settings"] = sb
+    patch_settings(req.project_id, patch)
+    settings = get_settings(req.project_id)
+    return {
+        "video_model": vm,
+        "output_aspect": normalize_output_aspect(
+            settings.get("storyboard_settings", {}).get("output_aspect")
+        ),
+    }
 
 
 # ── 项目设定 ──
+
 class ProjectSettingsRequest(BaseModel):
     project_id: str
     world_setting: str = ""
@@ -1690,328 +2125,57 @@ class ProjectSettingsRequest(BaseModel):
     sound_style: str = ""
     character_setting: str = ""
 
+
 @app.post("/api/project-settings")
 async def save_project_settings(req: ProjectSettingsRequest):
-    data = get_project_data(req.project_id) or {}
-    data["project_settings"] = {
+    ps = {
         "world_setting": req.world_setting,
         "visual_style": req.visual_style,
         "sound_style": req.sound_style,
         "character_setting": req.character_setting,
     }
-    save_project_data(req.project_id, data)
-    return {"project_settings": data["project_settings"]}
+    patch_settings(req.project_id, {"project_settings": ps})
+    return {"project_settings": ps}
+
 
 @app.get("/api/project-settings/{project_id}")
 async def api_get_project_settings(project_id: str):
-    data = get_project_data(project_id) or {}
-    return {"project_settings": data.get("project_settings", {
-        "world_setting": "", "visual_style": "", "sound_style": "", "character_setting": ""
+    settings = get_settings(project_id)
+    return {"project_settings": settings.get("project_settings", {
+        "world_setting": "", "visual_style": "", "sound_style": "", "character_setting": "",
     })}
 
 
-# ── 即梦生图 ──
-async def _call_dreamina(prompt: str, img_api_key: str,
-                         width: int = 768, height: int = 1024) -> bytes:
-    import httpx, base64, json as _json
+# ── 风格 ──
 
-    url = "https://visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31"
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {img_api_key}",
-    }
-    payload = {
-        "req_key": "high_aes_general_v21_L",
-        "prompt": prompt,
-        "model_version": "general_v2.1_L",
-        "width": width,
-        "height": height,
-        "use_sr": True,
-        "return_url": False,
-        "logo_info": {"add_logo": False},
-    }
-
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(url, headers=headers, json=payload)
-
-    resp_data = resp.json()
-    if resp_data.get("code") != 10000:
-        msg = resp_data.get("message") or resp_data.get("msg") or _json.dumps(resp_data)
-        raise HTTPException(502, f"即梦API错误：{msg}")
-
-    data_section = resp_data.get("data", {})
-    b64_list = data_section.get("binary_data_base64", [])
-    img_urls = data_section.get("image_urls", [])
-
-    if b64_list:
-        return base64.b64decode(b64_list[0])
-    elif img_urls:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            r = await client.get(img_urls[0])
-        return r.content
-    else:
-        raise HTTPException(502, "即梦API未返回图片数据")
-
-
-def _save_img_and_meta(project_id: str, category: str, item_id: str,
-                       view_or_slot: str, filename: str, img_bytes: bytes) -> str:
-    """
-    修复问题10：AI 生图统一存到 {category}/{item_id}/{slot}.ext，
-    与手动上传路径一致，确保 list_project_images 能正确读取。
-    """
-    slot = view_or_slot or "main"
-    # 取文件扩展名，默认 .png
-    ext = Path(filename).suffix.lower() or ".png"
-    # 统一存储路径：characters/{item_id}/front.png 等
-    save_dir = PROJECTS_DIR / project_id / category / item_id
-    save_dir.mkdir(parents=True, exist_ok=True)
-    # 文件名用 slot 命名，便于 _stem_to_slot 识别
-    save_filename = f"{slot}{ext}"
-    save_path = save_dir / save_filename
-    save_path.write_bytes(img_bytes)
-
-    rel_url = f"/images/{project_id}/{category}/{item_id}/{save_filename}"
-
-    # 同步更新 image_meta
-    data = get_project_data(project_id) or {}
-    meta = data.setdefault("image_meta", {})
-    cat_meta = meta.setdefault(category, {})
-    item_meta = cat_meta.setdefault(item_id, {})
-    item_meta[slot] = {
-        "filename": filename,    # 保留原始语义文件名供显示
-        "url": rel_url,
-        "platform_asset_ids": item_meta.get(slot, {}).get("platform_asset_ids", {})
-    }
-    save_project_data(project_id, data)
-    return rel_url
-
-
-class GenCharViewRequest(BaseModel):
+class StyleUpdateRequest(BaseModel):
     project_id: str
-    character_id: str
-    view: str
-    img_api_key: str
-    style_extra: str = ""
-
-@app.post("/api/images/generate-char-view")
-async def generate_char_view(req: GenCharViewRequest):
-    if req.view not in ("front", "side", "back"):
-        raise HTTPException(400, "view 必须是 front / side / back")
-
-    data = get_project_data(req.project_id)
-    if not data:
-        raise HTTPException(404, "项目不存在")
-
-    assets = data.get("assets") or {}
-    char = next((c for c in assets.get("characters", []) if c["id"] == req.character_id), None)
-    if not char:
-        raise HTTPException(404, "角色不存在")
-
-    char_prompts = assets.get("prompts", {}).get("characters", [])
-    cp = next((p for p in char_prompts if p.get("character_id") == req.character_id), None)
-    if not cp:
-        raise HTTPException(400, "请先生成素材提示词")
-
-    VIEW_LABEL = {"front": "正面", "side": "侧面", "back": "背面"}
-    VIEW_INSTRUCTION = {
-        "front": "full body front view, facing camera directly, symmetrical pose, white background",
-        "side": "full body side view, 90 degree profile, white background",
-        "back": "full body back view, facing away from camera, white background",
-    }
-
-    base_prompt = cp.get("views", {}).get(req.view, "")
-    if not base_prompt:
-        raise HTTPException(400, f"缺少{VIEW_LABEL[req.view]}提示词，请先生成")
-
-    view_instruction = VIEW_INSTRUCTION[req.view]
-    style = req.style_extra or data.get("style", {}).get("base", "")
-    img_w, img_h, output_aspect = get_project_image_size(req.project_id)
-    aspect_instruction = (
-        "vertical composition, 9:16 frame, subject centered"
-        if output_aspect == "9:16"
-        else "horizontal composition, 16:9 frame, subject centered"
-    )
-    prompt = f"{aspect_instruction}, {view_instruction}, {base_prompt}"
-    if style:
-        prompt = f"{style}, {prompt}"
-
-    img_bytes = await _call_dreamina(prompt, req.img_api_key, width=img_w, height=img_h)
-
-    char_name = char.get("name", req.character_id).replace("/", "_").replace(" ", "_")
-    display_filename = f"{req.character_id}_{char_name}_{VIEW_LABEL[req.view]}.png"
-    url = _save_img_and_meta(req.project_id, "characters", req.character_id,
-                              req.view, display_filename, img_bytes)
-
-    return {
-        "ok": True,
-        "character_id": req.character_id,
-        "view": req.view,
-        "url": url,
-        "filename": display_filename,
-        "output_aspect": output_aspect,
-        "width": img_w,
-        "height": img_h,
-    }
+    layer: str
+    rule: str
 
 
-class GenSceneImgRequest(BaseModel):
-    project_id: str
-    scene_id: str
-    img_api_key: str
-    style_extra: str = ""
-
-@app.post("/api/images/generate-scene")
-async def generate_scene_img(req: GenSceneImgRequest):
-    data = get_project_data(req.project_id)
-    if not data:
-        raise HTTPException(404, "项目不存在")
-
-    assets = data.get("assets") or {}
-    scene = next((s for s in assets.get("scenes", []) if s["id"] == req.scene_id), None)
-    if not scene:
-        raise HTTPException(404, "场景不存在")
-
-    scene_prompts = assets.get("prompts", {}).get("scenes", [])
-    sp = next((p for p in scene_prompts if p.get("scene_id") == req.scene_id), None)
-    if not sp:
-        raise HTTPException(400, "请先生成素材提示词")
-
-    base_prompt = sp.get("prompt", "")
-    if not base_prompt:
-        raise HTTPException(400, "场景提示词为空，请先重新生成")
-
-    style = req.style_extra or data.get("style", {}).get("base", "")
-    img_w, img_h, output_aspect = get_project_image_size(req.project_id)
-    aspect_instruction = (
-        "vertical composition, 9:16 frame"
-        if output_aspect == "9:16"
-        else "horizontal composition, 16:9 frame"
-    )
-    prompt = f"{aspect_instruction}, wide shot, establishing shot, no characters, scene background only, {base_prompt}"
-    if style:
-        prompt = f"{style}, {prompt}"
-
-    img_bytes = await _call_dreamina(prompt, req.img_api_key, width=img_w, height=img_h)
-
-    scene_name = scene.get("name", req.scene_id).replace("/", "_").replace(" ", "_")
-    display_filename = f"{req.scene_id}_{scene_name}_场景.png"
-    url = _save_img_and_meta(req.project_id, "scenes", req.scene_id,
-                              "main", display_filename, img_bytes)
-
-    return {
-        "ok": True,
-        "scene_id": req.scene_id,
-        "url": url,
-        "filename": display_filename,
-        "output_aspect": output_aspect,
-        "width": img_w,
-        "height": img_h,
-    }
+@app.post("/api/style/update")
+async def update_style(req: StyleUpdateRequest):
+    if req.layer not in ["base", "image", "video"]:
+        raise HTTPException(400, "layer 必须是 base/image/video")
+    settings = get_settings(req.project_id)
+    style = settings.get("style", dict(DEFAULT_STYLE))
+    style[req.layer] = req.rule
+    patch_settings(req.project_id, {"style": style})
+    return {"style": style}
 
 
-class GenCharAllViewsRequest(BaseModel):
-    project_id: str
-    character_id: str
-    img_api_key: str
-    style_extra: str = ""
-
-@app.post("/api/images/generate-char-all-views")
-async def generate_char_all_views(req: GenCharAllViewsRequest):
-    results = {}
-    for view in ("front", "side", "back"):
-        try:
-            r = await generate_char_view(GenCharViewRequest(
-                project_id=req.project_id,
-                character_id=req.character_id,
-                view=view,
-                img_api_key=req.img_api_key,
-                style_extra=req.style_extra,
-            ))
-            results[view] = {"ok": True, "url": r["url"], "filename": r["filename"]}
-        except Exception as e:
-            results[view] = {"ok": False, "error": str(e)}
-    return {"results": results}
+@app.get("/api/style/{project_id}")
+async def get_style(project_id: str):
+    settings = get_settings(req.project_id) if False else get_settings(project_id)
+    return {"style": settings.get("style", dict(DEFAULT_STYLE))}
 
 
-# ── 文件夹结构查询 ──
+# ── 文件夹结构 ──
+
 @app.get("/api/folders/{project_id}")
 async def get_folders(project_id: str):
     return get_folder_structure(project_id)
-
-
-# ── 单章节重新生成 ──
-class ChapterRegenRequest(BaseModel):
-    project_id: str
-    chapter_index: int
-    instruction: str = ""
-    api_key: str
-
-@app.post("/api/story/regen-chapter")
-async def regen_chapter(req: ChapterRegenRequest):
-    data = get_project_data(req.project_id)
-    if not data or not data.get("story"):
-        raise HTTPException(400, "请先生成剧本")
-    from modules.ai_client import chat, clean_json
-    import json as _json
-    story = data["story"]
-    chapters = story.get("chapters", [])
-    ch = next((c for c in chapters if c["index"] == req.chapter_index), None)
-    if not ch:
-        raise HTTPException(404, "章节不存在")
-
-    prev_ch = next((c for c in chapters if c["index"] == req.chapter_index - 1), None)
-    next_ch = next((c for c in chapters if c["index"] == req.chapter_index + 1), None)
-    context = ""
-    if prev_ch:
-        context += f"上一章结尾（第{prev_ch['index']}章《{prev_ch['title']}》）：\n{prev_ch['content'][-300:]}\n\n"
-    if next_ch:
-        context += f"下一章开头（第{next_ch['index']}章《{next_ch['title']}》）：\n{next_ch['content'][:300]}\n\n"
-
-    instruction_text = f"\n用户修改要求：{req.instruction}" if req.instruction else ""
-
-    prompt = f"""请重新生成以下漫画剧本的第{req.chapter_index}章：
-
-作品：《{story['title']}》
-简介：{story.get('synopsis','')}
-总章节规划：{story.get('total_chapters_plan', 20)}章
-
-{context}
-
-当前第{req.chapter_index}章标题：《{ch['title']}》
-当前内容摘要：{ch['content'][:200]}...
-{instruction_text}
-
-要求：
-- 保持与前后章节的连贯性
-- 不少于1500字，包含丰富对话
-- 结尾留悬念
-
-请输出JSON格式：
-{{
-  "index": {req.chapter_index},
-  "title": "章节标题（可以调整）",
-  "content": "重新生成的完整章节内容"
-}}"""
-
-    system = "你是专业漫画编剧，输出必须是合法JSON，不包含任何其他内容。"
-    mc = get_model_config(req.project_id, req.api_key)
-    text = await chat(mc["api_key"], system, prompt, max_tokens=8000, provider=mc["provider"], model_name=mc["model_name"])
-    new_ch = _json.loads(clean_json(text))
-
-    new_ch["assets_stale"] = True
-
-    for i, c in enumerate(chapters):
-        if c["index"] == req.chapter_index:
-            chapters[i] = new_ch
-            break
-
-    full_text = f"《{story['title']}》\n\n"
-    for c in sorted(chapters, key=lambda x: x["index"]):
-        full_text += f"第{c['index']}章 {c['title']}\n\n{c['content']}\n\n"
-    story["chapters"] = chapters
-    story["full_text"] = full_text
-    save_project_data(req.project_id, data)
-    return new_ch
 
 
 if __name__ == "__main__":

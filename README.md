@@ -74,6 +74,16 @@ chmod +x start.sh
   - 自动回填到该分镜卡片旁边实时预览
   - 生成视频保存在 `projects/<project_id>/videos/`
 
+## 云 GPU 部署视频模型（推荐）
+
+如果本地机器显卡不足，建议把视频模型部署到云 GPU，再由本地工作室调用云端 API。
+
+- 云端部署文档：`cloud_video_api/README.md`
+- 部署后在「API 配置中心」填写：
+  - 视频 API Key：云端 `CLOUD_VIDEO_API_TOKEN`
+  - 视频提交接口 URL：`http://云服务器IP:8788/v1/videos/submit`
+  - 视频状态接口 URL：`http://云服务器IP:8788/v1/videos/tasks/{task_id}`
+
 ## 文件结构
 
 ```
