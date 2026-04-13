@@ -6,6 +6,7 @@ VENV="$ROOT/backend/venv"
 PYTHON="$VENV/bin/python"
 LOG="$ROOT/launcher.log"
 LOCK="/tmp/manga_ai_studio_start.lock"
+FRONTEND_STATE="/tmp/manga_ai_studio_frontend.state"
 
 green() { echo -e "\033[32m$1\033[0m"; }
 red()   { echo -e "\033[31m$1\033[0m"; }
@@ -27,14 +28,58 @@ backend_running() {
     curl -s --connect-timeout 1 http://localhost:8000 &>/dev/null
 }
 
+backend_pid() {
+    lsof -nP -iTCP:8000 -sTCP:LISTEN -t 2>/dev/null | head -n1
+}
+
+frontend_marked_for_pid() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    [ -f "$FRONTEND_STATE" ] || return 1
+    local marked_pid
+    marked_pid="$(awk 'NR==1 {print $1}' "$FRONTEND_STATE" 2>/dev/null)"
+    [ "$marked_pid" = "$pid" ]
+}
+
+frontend_marked_recent_for_pid() {
+    local pid="$1"
+    local max_age="${2:-15}"
+    frontend_marked_for_pid "$pid" || return 1
+    local ts now
+    ts="$(awk 'NR==3 {print $1}' "$FRONTEND_STATE" 2>/dev/null)"
+    now="$(date +%s)"
+    [[ "$ts" =~ ^[0-9]+$ ]] || return 1
+    [ $((now - ts)) -le "$max_age" ]
+}
+
+mark_frontend_opened() {
+    local pid="$1"
+    local url="$2"
+    [ -n "$pid" ] || return 0
+    {
+        echo "$pid"
+        echo "$url"
+        date +%s
+    } > "$FRONTEND_STATE" 2>/dev/null || true
+}
+
 open_frontend() {
     local url="file://$ROOT/frontend/index.html"
+    local pid
+    pid="$(backend_pid)"
+    local already_marked_recent=0
+    if frontend_marked_recent_for_pid "$pid" 15; then
+        already_marked_recent=1
+    fi
 
     # macOS：先尝试激活已有标签，找不到才开新标签
+    # 并基于后端 PID 做“单会话防重复打开”。
     if [ "$(uname)" = "Darwin" ]; then
-        /usr/bin/osascript << ASEOF 2>/dev/null
+        local script_out=""
+        script_out="$(/usr/bin/osascript << ASEOF 2>/dev/null || true
 set targetURL to "$url"
 set found to false
+set failedByPermission to false
 
 -- 尝试 Chrome
 try
@@ -45,6 +90,7 @@ try
                 repeat with i from 1 to count of tabs of w
                     set t to tab i of w
                     if (URL of t) starts with targetURL then
+                        set URL of t to targetURL
                         set active tab index of w to i
                         set index of w to 1
                         activate
@@ -56,6 +102,8 @@ try
             end repeat
         end if
     end tell
+on error errMsg number errNum
+    if errNum is -1743 then set failedByPermission to true
 end try
 
 -- 尝试 Edge
@@ -67,6 +115,7 @@ if not found then
                     repeat with i from 1 to count of tabs of w
                         set t to tab i of w
                         if (URL of t) starts with targetURL then
+                            set URL of t to targetURL
                             set active tab index of w to i
                             set index of w to 1
                             activate
@@ -78,6 +127,8 @@ if not found then
                 end repeat
             end if
         end tell
+    on error errMsg number errNum
+        if errNum is -1743 then set failedByPermission to true
     end try
 end if
 
@@ -90,6 +141,7 @@ if not found then
                     repeat with i from 1 to count of tabs of w
                         set t to tab i of w
                         if (URL of t) starts with targetURL then
+                            set URL of t to targetURL
                             set current tab of w to t
                             activate
                             set found to true
@@ -100,17 +152,40 @@ if not found then
                 end repeat
             end if
         end tell
+    on error errMsg number errNum
+        if errNum is -1743 then set failedByPermission to true
     end try
 end if
 
--- 都找不到，开新标签
-if not found then
-    do shell script "open " & quoted form of "$url"
+if found then
+    return "FOUND"
 end if
+
+if failedByPermission then
+    return "NO_PERMISSION"
+end if
+
+return "NOT_FOUND"
 ASEOF
+)"
+
+        if [ "$script_out" = "FOUND" ]; then
+            mark_frontend_opened "$pid" "$url"
+            return 0
+        fi
+
+        # 权限受限或找不到现有标签时，若当前后端会话已打开过前端，则不再重复 open
+        if [ "$already_marked_recent" -eq 1 ]; then
+            gray "前端页面已打开（当前会话），跳过重复打开。"
+            return 0
+        fi
+
+        open "$url" >/dev/null 2>&1 || true
+        mark_frontend_opened "$pid" "$url"
     else
         # Linux
         xdg-open "$url" 2>/dev/null || open "$url" 2>/dev/null || true
+        mark_frontend_opened "$pid" "$url"
     fi
 }
 
