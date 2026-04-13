@@ -1619,6 +1619,178 @@ body {
   border-radius: 8px;
 }
 
+/* 工作台布局 */
+.workbench-container {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.workbench-config-panel, .workbench-params-panel, .workbench-actions-panel {
+  background: var(--paper2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+  transition: box-shadow 0.2s ease;
+}
+.workbench-config-panel:hover, .workbench-params-panel:hover, .workbench-actions-panel:hover {
+  box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+}
+
+.workbench-config-panel h4, .workbench-params-panel h4, .workbench-actions-panel h4 {
+  font-size: 13px;
+  font-weight: 700;
+  margin: 0 0 12px 0;
+  color: var(--ink);
+}
+
+.workbench-actions-panel {
+  grid-column: span 2;
+}
+
+/* 参考图管理 */
+.ref-images-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ref-image-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  position: relative;
+  background: var(--paper);
+}
+
+.ref-image-thumb {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+.ref-image-actions {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 6px;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+/* 锁定选项 */
+.lock-options-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.lock-option-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+/* 高级参数 */
+.advanced-params-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.advanced-param-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.advanced-param-label {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.advanced-param-label > span {
+  font-weight: 600;
+  color: var(--ink);
+}
+.advanced-param-tip {
+  font-size: 9px;
+  opacity: 0.7;
+}
+
+.workflow-specific-config {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+/* 滑块样式增强 */
+input[type="range"] {
+  -webkit-appearance: none;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--paper2);
+  outline: none;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--primary);
+  cursor: pointer;
+  border: 1px solid var(--primary-dark);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--primary);
+  cursor: pointer;
+  border: 1px solid var(--primary-dark);
+}
+
+/* 模态框动画 */
+@keyframes modalFadeIn {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* 参考图项目悬停效果 */
+.ref-image-item:hover {
+  border-color: var(--primary);
+  transform: translateY(-2px);
+  transition: all 0.2s ease;
+}
+
+/* 锁定选项悬停效果 */
+.lock-option-item:hover {
+  background: var(--paper2);
+}
+
+/* 装扮标签按钮 */
+.outfit-tag-btn {
+  transition: all 0.2s ease;
+}
+.outfit-tag-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+}
+
+/* 响应式 */
+@media (max-width: 1024px) {
+  .workbench-container { grid-template-columns: 1fr; }
+  .workbench-actions-panel { grid-column: span 1; }
+  .advanced-params-grid { grid-template-columns: repeat(2, 1fr); }
+  .lock-options-grid { grid-template-columns: 1fr; }
+}
+
 </style>
 </head>
 <body>
@@ -1916,14 +2088,14 @@ function extractScriptOnly(text) {
   // 去掉代码块包装
   t = t.replace(/^```[\w-]*\n?/, '').replace(/\n?```$/, '').trim();
 
-  // 若存在“剧本:”段落，优先从其后开始
+  // 若存在“剧本:"段落，优先从其后开始
   const scriptLabel = t.match(/(?:^|\n)\s*(?:影视剧本|剧本)(?:部分)?\s*[：:]\s*/);
   if (scriptLabel) {
     const idx = scriptLabel.index + scriptLabel[0].length;
     t = t.slice(idx).trim();
   }
 
-  // 若“原文”出现在前面，且后面有场景标记，则截到第一个场景
+  // 若“原文"出现在前面，且后面有场景标记，则截到第一个场景
   const markers = ['【场景', '场景1', '场景 1', 'INT.', 'EXT.'];
   let firstScene = -1;
   for (const m of markers) {
@@ -2131,7 +2303,7 @@ function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
     `角色名：${char?.name || ''}`,
     `角色设定：${char?.appearance || ''}`,
     '',
-    '请生成一张“角色设定规范图”成品页，二维动漫风格，信息排布清晰，可用于动画制作参考。',
+    '请生成一张“角色设定规范图"成品页，二维动漫风格，信息排布清晰，可用于动画制作参考。',
     `画幅：${canvasHint}`,
     '',
     '版式要求：',
@@ -2474,7 +2646,7 @@ function ApiSettingsModal({
                 placeholder="Wan 模型ID（可选）"
                 style={{marginTop:'8px'}}
               />
-              <p>分镜页点击“生成视频”会直接调用以上接口并自动回填预览。</p>
+              <p>分镜页点击“生成视频"会直接调用以上接口并自动回填预览。</p>
             </div>
           </div>
         </div>
@@ -3391,6 +3563,34 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   const [wbGenLoading, setWbGenLoading] = useState(false);
   const [wbContinueLoading, setWbContinueLoading] = useState({});
 
+  // 参考图管理
+  const [wbRefImages, setWbRefImages] = useState([]);
+  const [wbRefUploading, setWbRefUploading] = useState(false);
+
+  // 锁定选项
+  const [wbLockOptions, setWbLockOptions] = useState({
+    lock_face: true,
+    lock_body_proportion: true,
+    lock_skin: true,
+    lock_hairstyle: false
+  });
+
+  // 高级参数
+  const [wbSeed, setWbSeed] = useState('');
+  const [wbCfgScale, setWbCfgScale] = useState(7.5);
+  const [wbStrength, setWbStrength] = useState(0.75);
+  const [wbNegativePrompt, setWbNegativePrompt] = useState('');
+  const [wbConstraintPrompt, setWbConstraintPrompt] = useState('');
+
+  // 装扮管理
+  const [wbOutfitOptions, setWbOutfitOptions] = useState([]);
+  const [wbSelectedOutfit, setWbSelectedOutfit] = useState('');
+
+  // 调整提示词再生成
+  const [wbRegenTarget, setWbRegenTarget] = useState(null);
+  const [wbRegenModalOpen, setWbRegenModalOpen] = useState(false);
+  const [wbRegenNewPrompt, setWbRegenNewPrompt] = useState('');
+
   useEffect(() => {
     if (project?.assets) setAssets(project.assets);
     setImageLocks(project?.image_locks || { characters: {}, scenes: {} });
@@ -3421,6 +3621,15 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       setWbAssetType('R');
     }
   }, [wbEntityId]);
+
+  // 当切换到换装模式时获取装扮选项
+  useEffect(() => {
+    if (wbWorkflowType === 'outfit_swap' && wbEntityId) {
+      fetchOutfitOptions(wbEntityId);
+    } else {
+      setWbOutfitOptions([]);
+    }
+  }, [wbWorkflowType, wbEntityId]);
 
   async function loadImages() {
     try {
@@ -3771,9 +3980,20 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
           recipe: {
             workflow_type: wbWorkflowType,
             prompt: wbPrompt.trim(),
-            constraint_prompt: '',
-            negative_prompt: '',
-            ref_images: [],
+            constraint_prompt: wbConstraintPrompt,
+            negative_prompt: wbNegativePrompt,
+            ref_images: wbRefImages.map(img => ({
+              url: img.url,
+              role: img.role || 'reference',
+              weight: img.weight || 1.0
+            })),
+            seed: wbSeed ? parseInt(wbSeed) : null,
+            cfg_scale: wbCfgScale,
+            strength: wbStrength,
+            lock_face: wbLockOptions.lock_face,
+            lock_body_proportion: wbLockOptions.lock_body_proportion,
+            lock_skin: wbLockOptions.lock_skin,
+            lock_hairstyle: wbLockOptions.lock_hairstyle
           },
         }),
       });
@@ -3841,6 +4061,174 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       toast(`继续生成失败：${e.message || e}`, 'error');
     }
     setWbContinueLoading(prev => ({ ...prev, [key]: false }));
+  }
+
+  // 上传参考图
+  async function uploadReferenceImage(file) {
+    setWbRefUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      formData.append('project_id', project.id);
+
+      const res = await fetch(`${API}/api/images/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '上传失败');
+
+      const newImage = {
+        id: data.id || Date.now().toString(),
+        url: data.url,
+        weight: 1.0,
+        role: 'reference'
+      };
+
+      setWbRefImages(prev => [...prev, newImage]);
+      toast('参考图上传成功', 'success');
+      return newImage;
+    } catch (e) {
+      toast(`参考图上传失败：${e.message || e}`, 'error');
+      return null;
+    } finally {
+      setWbRefUploading(false);
+    }
+  }
+
+  // 更新参考图权重
+  function updateRefImageWeight(index, weight) {
+    setWbRefImages(prev => {
+      const updated = [...prev];
+      updated[index] = { ...updated[index], weight: Math.max(0.1, Math.min(2.0, weight)) };
+      return updated;
+    });
+  }
+
+  // 删除参考图
+  function removeRefImage(index) {
+    setWbRefImages(prev => {
+      const updated = [...prev];
+      updated.splice(index, 1);
+      return updated;
+    });
+  }
+
+  // 获取实体可用的装扮标签
+  async function fetchOutfitOptions(entityId) {
+    try {
+      // 从现有会话中提取装扮标签
+      const entity = wbEntities.find(e => e.id === entityId);
+      const sessions = entity?.sessions || [];
+      const outfits = new Set();
+
+      sessions.forEach(session => {
+        if (session.outfit_label && session.outfit_label.trim()) {
+          outfits.add(session.outfit_label.trim());
+        }
+      });
+
+      // 从asset_groups中提取装扮标签
+      if (assetLibrary?.asset_groups) {
+        assetLibrary.asset_groups.forEach(group => {
+          if (group.group_type === 'outfit' && group.label) {
+            outfits.add(group.label);
+          }
+        });
+      }
+
+      const outfitList = Array.from(outfits);
+      setWbOutfitOptions(outfitList);
+      return outfitList;
+    } catch (e) {
+      console.error('获取装扮标签失败:', e);
+      return [];
+    }
+  }
+
+  // 从已有结果提取参数用于"调整提示词再生成"
+  function updateRecipeFromResult(result) {
+    if (result.recipe) {
+      const recipe = result.recipe;
+      setWbSeed(recipe.seed?.toString() || '');
+      setWbCfgScale(recipe.cfg_scale || 7.5);
+      setWbStrength(recipe.strength || 0.75);
+      setWbNegativePrompt(recipe.negative_prompt || '');
+      setWbConstraintPrompt(recipe.constraint_prompt || '');
+
+      if (recipe.ref_images) {
+        setWbRefImages(recipe.ref_images);
+      }
+
+      if (recipe.lock_face !== undefined) setWbLockOptions(prev => ({ ...prev, lock_face: recipe.lock_face }));
+      if (recipe.lock_body_proportion !== undefined) setWbLockOptions(prev => ({ ...prev, lock_body_proportion: recipe.lock_body_proportion }));
+      if (recipe.lock_skin !== undefined) setWbLockOptions(prev => ({ ...prev, lock_skin: recipe.lock_skin }));
+      if (recipe.lock_hairstyle !== undefined) setWbLockOptions(prev => ({ ...prev, lock_hairstyle: recipe.lock_hairstyle }));
+    }
+  }
+
+  // 调整提示词再生成
+  async function regenerateWithModifiedPrompt(sessionId, resultId, newPrompt) {
+    if (!imgApiKey) return toast('请先填写图片 API Key', 'error');
+    if (!newPrompt.trim()) return toast('请输入新的提示词', 'error');
+
+    try {
+      const res = await fetch(`${API}/api/images/regenerate-with-prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          session_id: sessionId,
+          result_id: resultId,
+          img_api_key: imgApiKey,
+          new_prompt: newPrompt.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '调整提示词再生成失败');
+      toast('调整提示词再生成成功', 'success');
+      await loadAssetLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`调整提示词再生成失败：${e.message || e}`, 'error');
+    }
+  }
+
+  // 触发调整提示词再生成
+  function triggerRegenerateWithPrompt(sessionId, resultId, currentPrompt) {
+    setWbRegenTarget({ sessionId, resultId, currentPrompt });
+    setWbRegenNewPrompt(currentPrompt);
+    setWbRegenModalOpen(true);
+  }
+
+  // 执行调整提示词再生成
+  async function executeRegenerateWithPrompt() {
+    if (!wbRegenTarget || !wbRegenNewPrompt.trim()) {
+      toast('请输入新的提示词', 'error');
+      return;
+    }
+
+    const { sessionId, resultId } = wbRegenTarget;
+    try {
+      await regenerateWithModifiedPrompt(sessionId, resultId, wbRegenNewPrompt);
+      setWbRegenModalOpen(false);
+      setWbRegenTarget(null);
+      setWbRegenNewPrompt('');
+    } catch (e) {
+      // Error already handled in regenerateWithModifiedPrompt
+    }
+  }
+
+  // 生成约束提示词预览
+  function generateConstraintPreview() {
+    const parts = [];
+    if (wbLockOptions.lock_face) parts.push('保持人脸一致');
+    if (wbLockOptions.lock_body_proportion) parts.push('保持身材比例');
+    if (wbLockOptions.lock_skin) parts.push('保持肤质');
+    if (wbLockOptions.lock_hairstyle) parts.push('保持发型');
+    if (wbConstraintPrompt.trim()) parts.push(wbConstraintPrompt.trim());
+
+    return parts.length > 0 ? parts.join('，') : '无约束';
   }
 
   const chars = assets?.characters || [];
@@ -3922,104 +4310,527 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
               生图阶段确定画幅后，角色图、场景图、后续视频提示词都会沿用同一比例，避免后裁切和补边。
             </div>
 
-            <div style={{border:'1px dashed var(--border)', borderRadius:'10px', padding:'10px', marginBottom:'12px', background:'var(--paper2)'}}>
-              <div style={{fontSize:'13px', fontWeight:700, marginBottom:'8px'}}>🎲 抽卡迭代工作台（会话制）</div>
-              <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap:'8px', marginBottom:'8px'}}>
-                <div>
-                  <div className="vp-label">实体</div>
-                  <select value={wbEntityId} onChange={e => setWbEntityId(e.target.value)} style={{width:'100%'}}>
-                    {wbEntities.map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
-                  </select>
+            <div className="workbench-container">
+              {/* 配置面板 */}
+              <div className="workbench-config-panel">
+                <h4>⚙️ 配置</h4>
+                <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))', gap:'8px', marginBottom:'12px'}}>
+                  <div>
+                    <div className="vp-label">实体</div>
+                    <select value={wbEntityId} onChange={e => setWbEntityId(e.target.value)} style={{width:'100%'}}>
+                      {wbEntities.map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <div className="vp-label">工作流</div>
+                    <select value={wbWorkflowType} onChange={e => setWbWorkflowType(e.target.value)} style={{width:'100%'}}>
+                      <option value="text_driven">文字驱动</option>
+                      <option value="outfit_swap">换装模式</option>
+                      <option value="img2img">图生图</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div className="vp-label">素材类型</div>
+                    <select value={wbAssetType} onChange={e => setWbAssetType(e.target.value)} style={{width:'100%'}}>
+                      {getWorkbenchTypeOptions(wbEntityId).map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <div className="vp-label">批量张数</div>
+                    <input type="number" min="1" max="12" value={wbBatchSize} onChange={e => setWbBatchSize(e.target.value)} style={{width:'100%'}} />
+                  </div>
                 </div>
-                <div>
-                  <div className="vp-label">工作流</div>
-                  <select value={wbWorkflowType} onChange={e => setWbWorkflowType(e.target.value)} style={{width:'100%'}}>
-                    <option value="text_driven">文字驱动</option>
-                    <option value="outfit_swap">换装模式</option>
-                    <option value="img2img">图生图</option>
-                  </select>
-                </div>
-                <div>
-                  <div className="vp-label">素材类型</div>
-                  <select value={wbAssetType} onChange={e => setWbAssetType(e.target.value)} style={{width:'100%'}}>
-                    {getWorkbenchTypeOptions(wbEntityId).map(opt => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <div className="vp-label">批量张数</div>
-                  <input type="number" min="1" max="12" value={wbBatchSize} onChange={e => setWbBatchSize(e.target.value)} style={{width:'100%'}} />
+                <div style={{fontSize:'12px', color:'var(--muted)'}}>
+                  当前实体：{wbCurrentEntity?.name || wbEntityId || '未选择'} · 最近会话 {(wbSessions || []).length} 条
                 </div>
               </div>
-              <div style={{display:'grid', gridTemplateColumns:'1fr 220px', gap:'8px', marginBottom:'8px'}}>
-                <div>
+
+              {/* 参数面板 */}
+              <div className="workbench-params-panel">
+                <h4>🎛️ 参数</h4>
+
+                {/* 参考图管理区 */}
+                <div style={{marginBottom:'12px'}}>
+                  <div style={{fontSize:'12px', fontWeight:600, marginBottom:'6px', color:'var(--ink)'}}>参考图</div>
+                  <div className="ref-images-grid">
+                    {/* 已上传的参考图 */}
+                    {wbRefImages.map((img, index) => (
+                      <div key={img.id || index} className="ref-image-item">
+                        {img.url ? (
+                          <img src={img.url.startsWith('http') ? img.url : `${API}${img.url}`} alt={`参考图${index + 1}`} className="ref-image-thumb" />
+                        ) : (
+                          <div style={{height:'80px', display:'grid', placeItems:'center', background:'var(--paper)', color:'var(--muted)'}}>
+                            <span>图片加载中</span>
+                          </div>
+                        )}
+                        <div className="ref-image-actions">
+                          <div style={{fontSize:'10px', display:'flex', alignItems:'center', gap:'4px'}}>
+                            <span>权重:</span>
+                            <input
+                              type="range"
+                              min="0.1"
+                              max="2.0"
+                              step="0.1"
+                              value={img.weight || 1.0}
+                              onChange={e => updateRefImageWeight(index, parseFloat(e.target.value))}
+                              style={{width:'60px'}}
+                            />
+                            <span style={{fontSize:'9px', minWidth:'20px'}}>{img.weight?.toFixed(1) || '1.0'}</span>
+                          </div>
+                          <button
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => removeRefImage(index)}
+                            style={{padding:'2px 6px', fontSize:'10px'}}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {/* 上传按钮 */}
+                    {wbRefImages.length < 4 && (
+                      <div className="ref-image-item">
+                        <div style={{height:'80px', display:'grid', placeItems:'center', background:'var(--paper)', color:'var(--muted)', cursor:'pointer'}}>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            style={{display:'none'}}
+                            id="ref-image-upload"
+                            onChange={async (e) => {
+                              const file = e.target.files[0];
+                              if (file) {
+                                const result = await uploadReferenceImage(file);
+                                if (result) {
+                                  toast('参考图已添加');
+                                }
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                          <label htmlFor="ref-image-upload" style={{cursor:'pointer', textAlign:'center', padding:'8px'}}>
+                            <div style={{fontSize:'20px', marginBottom:'4px'}}>+</div>
+                            <div style={{fontSize:'11px'}}>上传参考图</div>
+                            {wbRefUploading && <div style={{fontSize:'10px', color:'var(--orange)'}}>上传中...</div>}
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{fontSize:'11px', color:'var(--muted)'}}>
+                    最多4张，支持权重调整 (0.1-2.0)
+                    {wbRefImages.length > 0 && (
+                      <button
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => setWbRefImages([])}
+                        style={{marginLeft:'8px', padding:'2px 6px', fontSize:'10px'}}
+                      >
+                        清空全部
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 锁定选项区 */}
+                <div style={{marginBottom:'12px'}}>
+                  <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'6px'}}>
+                    <div style={{fontSize:'12px', fontWeight:600, color:'var(--ink)'}}>锁定选项</div>
+                    <button
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => setWbLockOptions({
+                        lock_face: true,
+                        lock_body_proportion: true,
+                        lock_skin: true,
+                        lock_hairstyle: false
+                      })}
+                      style={{padding:'2px 8px', fontSize:'10px'}}
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                  <div className="lock-options-grid">
+                    <label className="lock-option-item">
+                      <input type="checkbox" checked={wbLockOptions.lock_face} onChange={e => setWbLockOptions({...wbLockOptions, lock_face: e.target.checked})} />
+                      <div>
+                        <span>人脸</span>
+                        <div style={{fontSize:'10px', color:'var(--muted)'}}>保持面部特征一致</div>
+                      </div>
+                    </label>
+                    <label className="lock-option-item">
+                      <input type="checkbox" checked={wbLockOptions.lock_body_proportion} onChange={e => setWbLockOptions({...wbLockOptions, lock_body_proportion: e.target.checked})} />
+                      <div>
+                        <span>身材比例</span>
+                        <div style={{fontSize:'10px', color:'var(--muted)'}}>保持身高体型</div>
+                      </div>
+                    </label>
+                    <label className="lock-option-item">
+                      <input type="checkbox" checked={wbLockOptions.lock_skin} onChange={e => setWbLockOptions({...wbLockOptions, lock_skin: e.target.checked})} />
+                      <div>
+                        <span>肤质</span>
+                        <div style={{fontSize:'10px', color:'var(--muted)'}}>保持皮肤质感</div>
+                      </div>
+                    </label>
+                    <label className="lock-option-item">
+                      <input type="checkbox" checked={wbLockOptions.lock_hairstyle} onChange={e => setWbLockOptions({...wbLockOptions, lock_hairstyle: e.target.checked})} />
+                      <div>
+                        <span>发型</span>
+                        <div style={{fontSize:'10px', color:'var(--muted)'}}>保持发型发色</div>
+                      </div>
+                    </label>
+                  </div>
+                  <div style={{marginTop:'8px', padding:'8px', background:'var(--paper)', borderRadius:'6px', fontSize:'11px'}}>
+                    <div style={{color:'var(--ink)', marginBottom:'2px'}}>约束提示词预览:</div>
+                    <div style={{fontFamily:'monospace', fontSize:'10px', color:'var(--muted)', wordBreak:'break-word'}}>
+                      {generateConstraintPreview()}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 高级参数区 */}
+                <div style={{marginBottom:'12px'}}>
+                  <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'6px'}}>
+                    <div style={{fontSize:'12px', fontWeight:600, color:'var(--ink)'}}>高级参数</div>
+                    <button
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => {
+                        setWbSeed('');
+                        setWbCfgScale(7.5);
+                        setWbStrength(0.75);
+                        setWbNegativePrompt('');
+                      }}
+                      style={{padding:'2px 8px', fontSize:'10px'}}
+                    >
+                      重置
+                    </button>
+                  </div>
+                  <div className="advanced-params-grid">
+                    <div className="advanced-param-item">
+                      <div className="advanced-param-label">
+                        <span>种子</span>
+                        <div className="advanced-param-tip">留空为随机</div>
+                      </div>
+                      <input
+                        type="text"
+                        value={wbSeed}
+                        onChange={e => setWbSeed(e.target.value)}
+                        placeholder="随机种子"
+                        style={{width:'100%', fontSize:'12px'}}
+                      />
+                      <div style={{display:'flex', gap:'4px', marginTop:'4px'}}>
+                        <button
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => setWbSeed('')}
+                          style={{flex:1, padding:'2px 4px', fontSize:'9px'}}
+                        >
+                          随机
+                        </button>
+                        <button
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => setWbSeed(String(Math.floor(Math.random() * 1000000000)))}
+                          style={{flex:1, padding:'2px 4px', fontSize:'9px'}}
+                        >
+                          生成
+                        </button>
+                      </div>
+                    </div>
+                    <div className="advanced-param-item">
+                      <div className="advanced-param-label">
+                        <span>CFG Scale</span>
+                        <div className="advanced-param-tip">提示词权重 {wbCfgScale}</div>
+                      </div>
+                      <input
+                        type="range"
+                        min="1"
+                        max="20"
+                        step="0.5"
+                        value={wbCfgScale}
+                        onChange={e => setWbCfgScale(parseFloat(e.target.value))}
+                        style={{width:'100%'}}
+                      />
+                      <div style={{display:'flex', justifyContent:'space-between', fontSize:'10px', marginTop:'2px'}}>
+                        <span>1.0</span>
+                        <span>默认 7.5</span>
+                        <span>20.0</span>
+                      </div>
+                    </div>
+                    <div className="advanced-param-item">
+                      <div className="advanced-param-label">
+                        <span>强度</span>
+                        <div className="advanced-param-tip">参考图强度 {wbStrength}</div>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={wbStrength}
+                        onChange={e => setWbStrength(parseFloat(e.target.value))}
+                        style={{width:'100%'}}
+                      />
+                      <div style={{display:'flex', justifyContent:'space-between', fontSize:'10px', marginTop:'2px'}}>
+                        <span>0.0</span>
+                        <span>默认 0.75</span>
+                        <span>1.0</span>
+                      </div>
+                      <div style={{fontSize:'9px', color:'var(--muted)', textAlign:'center', marginTop:'2px'}}>
+                        {wbStrength <= 0.3 ? '强变化' : wbStrength <= 0.7 ? '平衡' : '保真'}
+                      </div>
+                    </div>
+                    <div className="advanced-param-item">
+                      <div className="advanced-param-label">
+                        <span>负面提示词</span>
+                        <div className="advanced-param-tip">避免出现的内容</div>
+                      </div>
+                      <textarea
+                        value={wbNegativePrompt}
+                        onChange={e => setWbNegativePrompt(e.target.value)}
+                        rows={3}
+                        placeholder="例如：丑陋、畸形、模糊..."
+                        style={{width:'100%', fontSize:'11px', resize:'vertical'}}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 工作流特定配置 - 占位符 */}
+                <div className="workflow-specific-config">
+                  <div style={{fontSize:'12px', fontWeight:600, marginBottom:'6px', color:'var(--ink)'}}>
+                    {wbWorkflowType === 'text_driven' ? '约束提示词' :
+                     wbWorkflowType === 'outfit_swap' ? '装扮选择' :
+                     '图生图参数'}
+                  </div>
+                  {wbWorkflowType === 'text_driven' && (
+                    <textarea value={wbConstraintPrompt} onChange={e => setWbConstraintPrompt(e.target.value)} placeholder="约束提示词（中文）..." rows={2} style={{width:'100%', fontSize:'11px', resize:'vertical'}} />
+                  )}
+                  {wbWorkflowType === 'outfit_swap' && (
+                    <div>
+                      <div className="vp-label">装扮标签</div>
+                      <div style={{display:'flex', gap:'6px', marginBottom:'6px'}}>
+                        <input
+                          value={wbOutfit}
+                          onChange={e => setWbOutfit(e.target.value)}
+                          placeholder="如：校服/便服"
+                          style={{flex:1, fontSize:'12px'}}
+                        />
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            if (wbOutfit.trim()) {
+                              // 这里可以调用API创建装扮组
+                              toast(`装扮标签"${wbOutfit}"已设置`, 'success');
+                            }
+                          }}
+                          style={{whiteSpace:'nowrap'}}
+                        >
+                          新建
+                        </button>
+                      </div>
+                      {wbOutfitOptions.length > 0 && (
+                        <div style={{marginTop:'8px'}}>
+                          <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'4px'}}>现有装扮标签</div>
+                          <div style={{display:'flex', gap:'4px', flexWrap:'wrap'}}>
+                            {wbOutfitOptions.map(outfit => (
+                              <button
+                                key={outfit}
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => setWbOutfit(outfit)}
+                                style={{
+                                  padding:'4px 8px',
+                                  fontSize:'10px',
+                                  background:wbOutfit === outfit ? 'var(--primary-light)' : 'var(--paper)',
+                                  border:wbOutfit === outfit ? '1px solid var(--primary)' : '1px solid var(--border)'
+                                }}
+                              >
+                                {outfit}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      <div style={{fontSize:'11px', color:'var(--muted)', marginTop:'8px'}}>
+                        换装模式将基于当前角色的基础形象，更换指定装扮。
+                      </div>
+                    </div>
+                  )}
+                  {wbWorkflowType === 'img2img' && (
+                    <div style={{fontSize:'11px', color:'var(--muted)'}}>
+                      图生图模式使用参考图作为输入，强度参数控制变化程度。
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 操作面板 */}
+              <div className="workbench-actions-panel">
+                <h4>🎯 操作</h4>
+
+                {/* 主提示词编辑器 */}
+                <div style={{marginBottom:'12px'}}>
                   <div className="vp-label">生图提示词</div>
                   <textarea
                     value={wbPrompt}
                     onChange={e => setWbPrompt(e.target.value)}
                     placeholder="在这里写本轮抽卡提示词（中文）..."
-                    rows={3}
-                    style={{width:'100%', resize:'vertical'}}
+                    rows={4}
+                    style={{width:'100%', resize:'vertical', fontSize:'13px', lineHeight:'1.4'}}
                   />
                 </div>
-                <div>
-                  <div className="vp-label">装扮标签（O类型）</div>
-                  <input value={wbOutfit} onChange={e => setWbOutfit(e.target.value)} placeholder="如：校服/便服" style={{width:'100%', marginBottom:'8px'}} />
-                  <button className="btn btn-primary btn-sm" disabled={wbGenLoading || !imgApiKey} onClick={generateWorkbenchSession}>
+
+                {/* 操作按钮组 */}
+                <div style={{display:'flex', gap:'8px', marginBottom:'16px', flexWrap:'wrap'}}>
+                  <button className="btn btn-primary" disabled={wbGenLoading || !imgApiKey} onClick={generateWorkbenchSession}>
                     {wbGenLoading ? '⏳ 生成中...' : '🎯 生成候选图'}
                   </button>
+                  <button className="btn btn-secondary" onClick={() => toast('请在会话历史中选择一个结果，点击"调整"按钮', 'info')}>
+                    ✏️ 调整提示词再生成
+                  </button>
+                  <button className="btn btn-ghost" onClick={() => {
+                    setWbSeed('');
+                    setWbCfgScale(7.5);
+                    setWbStrength(0.75);
+                    setWbNegativePrompt('');
+                    setWbConstraintPrompt('');
+                    toast('高级参数已重置', 'success');
+                  }}>
+                    🧹 清空高级参数
+                  </button>
                 </div>
-              </div>
-              <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'8px'}}>
-                当前实体：{wbCurrentEntity?.name || wbEntityId || '未选择'} · 最近会话 {(wbSessions || []).length} 条
-              </div>
-              {!!wbSessions.length && (
-                <div style={{display:'grid', gap:'8px', maxHeight:'380px', overflow:'auto', paddingRight:'4px'}}>
-                  {wbSessions.slice(0, 6).map(sess => (
-                    <div key={sess.session_id} style={{border:'1px solid var(--border)', borderRadius:'8px', padding:'8px', background:'white'}}>
-                      <div style={{display:'flex', gap:'8px', flexWrap:'wrap', marginBottom:'6px', fontSize:'11px', color:'var(--muted)'}}>
-                        <span style={{fontFamily:'JetBrains Mono, monospace'}}>{sess.session_id}</span>
-                        <span>{sess.workflow_type || 'text_driven'}</span>
-                        {sess.asset_type && <span>类型 {sess.asset_type}</span>}
-                        {sess.outfit_label && <span>装扮 {sess.outfit_label}</span>}
-                      </div>
-                      <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))', gap:'8px'}}>
-                        {(sess.results || []).map(r => {
-                          const rUrl = r?.url ? (String(r.url).startsWith('http') ? r.url : `${API}${r.url}`) : '';
-                          const rk = `${sess.session_id}:${r.id}`;
-                          return (
-                            <div key={r.id} style={{border:'1px solid var(--border)', borderRadius:'6px', overflow:'hidden', background:'var(--paper2)'}}>
-                              {rUrl ? (
-                                <img src={rUrl} alt={r.asset_id || r.id} style={{width:'100%', aspectRatio:'16 / 9', objectFit:'cover'}} />
-                              ) : (
-                                <div style={{height:'90px', display:'grid', placeItems:'center', color:'var(--muted)'}}>失败</div>
-                              )}
-                              <div style={{padding:'6px'}}>
-                                <div style={{fontSize:'10px', fontFamily:'JetBrains Mono, monospace'}}>{r.asset_id || r.id}</div>
-                                <div style={{fontSize:'10px', color:'var(--muted)', marginBottom:'4px'}}>状态：{r.status || 'draft'}</div>
-                                <div style={{display:'flex', gap:'4px', flexWrap:'wrap'}}>
-                                  <button className="btn btn-ghost btn-sm" disabled={!rUrl} onClick={() => updateWorkbenchResultStatus(wbEntityId, sess.session_id, r.id, 'approved')}>批准</button>
-                                  <button className="btn btn-ghost btn-sm" disabled={!rUrl} onClick={() => updateWorkbenchResultStatus(wbEntityId, sess.session_id, r.id, 'rejected')}>淘汰</button>
-                                  <button className="btn btn-ghost btn-sm" disabled={!rUrl || wbContinueLoading[rk]} onClick={() => continueWorkbenchResult(wbEntityId, sess.session_id, r.id)}>
-                                    {wbContinueLoading[rk] ? '继续中...' : '基于此继续'}
-                                  </button>
+
+                {/* 会话历史区 */}
+                <div>
+                  <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'8px'}}>
+                    <div style={{fontSize:'12px', fontWeight:600}}>会话历史</div>
+                    <div style={{fontSize:'11px', color:'var(--muted)'}}>最近 {(wbSessions || []).length} 条</div>
+                  </div>
+
+                  {!!wbSessions.length && (
+                    <div style={{maxHeight:'300px', overflow:'auto', paddingRight:'4px'}}>
+                      {wbSessions.slice(0, 6).map(sess => (
+                        <div key={sess.session_id} style={{border:'1px solid var(--border)', borderRadius:'8px', padding:'8px', marginBottom:'8px', background:'white'}}>
+                          <div style={{display:'flex', gap:'8px', flexWrap:'wrap', marginBottom:'6px', fontSize:'11px', color:'var(--muted)'}}>
+                            <span style={{fontFamily:'JetBrains Mono, monospace'}}>{sess.session_id.slice(0, 8)}...</span>
+                            <span>{sess.workflow_type || 'text_driven'}</span>
+                            {sess.asset_type && <span>类型 {sess.asset_type}</span>}
+                            {sess.outfit_label && <span>装扮 {sess.outfit_label}</span>}
+                          </div>
+                          <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))', gap:'8px'}}>
+                            {(sess.results || []).map(r => {
+                              const rUrl = r?.url ? (String(r.url).startsWith('http') ? r.url : `${API}${r.url}`) : '';
+                              const rk = `${sess.session_id}:${r.id}`;
+                              return (
+                                <div key={r.id} style={{border:'1px solid var(--border)', borderRadius:'6px', overflow:'hidden', background:'var(--paper2)'}}>
+                                  {rUrl ? (
+                                    <img src={rUrl} alt={r.asset_id || r.id} style={{width:'100%', aspectRatio:'16 / 9', objectFit:'cover'}} />
+                                  ) : (
+                                    <div style={{height:'90px', display:'grid', placeItems:'center', color:'var(--muted)'}}>失败</div>
+                                  )}
+                                  <div style={{padding:'6px'}}>
+                                    <div style={{fontSize:'10px', fontFamily:'JetBrains Mono, monospace'}}>{r.asset_id || r.id}</div>
+                                    <div style={{fontSize:'10px', color:'var(--muted)', marginBottom:'4px'}}>状态：{r.status || 'draft'}</div>
+                                    <div style={{display:'flex', gap:'4px', flexWrap:'wrap'}}>
+                                      <button className="btn btn-ghost btn-sm" disabled={!rUrl} onClick={() => updateWorkbenchResultStatus(wbEntityId, sess.session_id, r.id, 'approved')}>批准</button>
+                                      <button className="btn btn-ghost btn-sm" disabled={!rUrl} onClick={() => updateWorkbenchResultStatus(wbEntityId, sess.session_id, r.id, 'rejected')}>淘汰</button>
+                                      <button className="btn btn-ghost btn-sm" disabled={!rUrl || wbContinueLoading[rk]} onClick={() => continueWorkbenchResult(wbEntityId, sess.session_id, r.id)}>
+                                        {wbContinueLoading[rk] ? '继续中...' : '基于此继续'}
+                                      </button>
+                                      <button className="btn btn-ghost btn-sm" disabled={!rUrl} onClick={() => triggerRegenerateWithPrompt(sess.session_id, r.id, r.prompt || sess.recipe?.prompt || '')}>
+                                        调整
+                                      </button>
+                                    </div>
+                                  </div>
                                 </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
+                  {!wbSessions.length && (
+                    <div style={{padding:'12px', border:'1px dashed var(--border)', borderRadius:'8px', fontSize:'12px', color:'var(--muted)', textAlign:'center'}}>
+                      该实体暂无会话记录。填写提示词后点击"生成候选图"开始迭代。
+                    </div>
+                  )}
                 </div>
-              )}
-              {!wbSessions.length && (
-                <div style={{padding:'8px', border:'1px dashed var(--border)', borderRadius:'8px', fontSize:'12px', color:'var(--muted)'}}>
-                  该实体暂无会话记录。填写提示词后点击“生成候选图”开始迭代。
-                </div>
-              )}
+              </div>
             </div>
+
+            {/* 调整提示词再生成模态框 */}
+            {wbRegenModalOpen && wbRegenTarget && (
+              <div style={{
+                position:'fixed',
+                top:0, left:0, right:0, bottom:0,
+                background:'rgba(0,0,0,0.5)',
+                display:'grid',
+                placeItems:'center',
+                zIndex:1000
+              }}>
+                <div style={{
+                  background:'white',
+                  borderRadius:'12px',
+                  padding:'20px',
+                  width:'90%',
+                  maxWidth:'500px',
+                  boxShadow:'0 10px 30px rgba(0,0,0,0.2)'
+                }}>
+                  <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px'}}>
+                    <h3 style={{margin:0}}>✏️ 调整提示词再生成</h3>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        setWbRegenModalOpen(false);
+                        setWbRegenTarget(null);
+                        setWbRegenNewPrompt('');
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <div style={{marginBottom:'12px'}}>
+                    <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'4px'}}>会话ID</div>
+                    <div style={{fontFamily:'monospace', fontSize:'11px', background:'var(--paper)', padding:'8px', borderRadius:'6px'}}>
+                      {wbRegenTarget.sessionId?.slice(0, 16)}...
+                    </div>
+                  </div>
+                  <div style={{marginBottom:'16px'}}>
+                    <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'4px'}}>当前提示词</div>
+                    <div style={{fontSize:'13px', padding:'8px', background:'var(--paper2)', borderRadius:'6px', marginBottom:'8px'}}>
+                      {wbRegenTarget.currentPrompt || '(无)'}
+                    </div>
+                    <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'4px'}}>新提示词</div>
+                    <textarea
+                      value={wbRegenNewPrompt}
+                      onChange={e => setWbRegenNewPrompt(e.target.value)}
+                      placeholder="输入新的提示词..."
+                      rows={4}
+                      style={{width:'100%', fontSize:'13px', padding:'10px', borderRadius:'8px', border:'1px solid var(--border)', resize:'vertical'}}
+                      autoFocus
+                    />
+                  </div>
+                  <div style={{display:'flex', gap:'8px', justifyContent:'flex-end'}}>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        setWbRegenModalOpen(false);
+                        setWbRegenTarget(null);
+                        setWbRegenNewPrompt('');
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      onClick={executeRegenerateWithPrompt}
+                      disabled={!wbRegenNewPrompt.trim()}
+                    >
+                      确认调整并生成
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 搜索和 Tab */}
             <div className="filter-bar">
@@ -4048,7 +4859,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                   </div>
                   <div className="workflow-item">
                     <b>2. 生成设定页提示词</b>
-                    <p>系统按“三视图+脸部特写+细节区+比例尺”结构生成整页提示词，可直接复制。</p>
+                    <p>系统按“三视图+脸部特写+细节区+比例尺"结构生成整页提示词，可直接复制。</p>
                   </div>
                   <div className="workflow-item">
                     <b>3. 一键生成设定页</b>
@@ -4978,7 +5789,7 @@ function AssetLibraryPage({ project, imgApiKey, toast, onUpdated, onGoWorkbench,
             ))}
             {!currentSessions.length && (
               <div style={{padding:'10px', border:'1px dashed var(--border)', borderRadius:'8px', color:'var(--muted)'}}>
-                该实体还没有会话记录。先填写提示词并点击“生成候选图”。
+                该实体还没有会话记录。先填写提示词并点击“生成候选图"。
               </div>
             )}
           </div>
@@ -5040,7 +5851,7 @@ function AssetLibraryPage({ project, imgApiKey, toast, onUpdated, onGoWorkbench,
           <div className="card-body">
             <div style={{border:'1px dashed var(--border)', borderRadius:'8px', padding:'10px', marginBottom:'12px'}}>
               <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'8px'}}>
-                已选 {draftGroupAssets.length} 张加入当前组草稿（先在“单张资产”页勾选）
+                已选 {draftGroupAssets.length} 张加入当前组草稿（先在“单张资产"页勾选）
               </div>
               <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))', gap:'8px'}}>
                 <div>
