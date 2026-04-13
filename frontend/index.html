@@ -21,7 +21,7 @@
   --gold: #d4a017;
   --muted: #8a8070;
   --border: #c8bfa8;
-  --sidebar-w: 208px;
+  --sidebar-w: 176px;
   --radius: 10px;
 }
 
@@ -1627,7 +1627,7 @@ body {
 const { useState, useEffect, useCallback, useRef, useMemo } = React;
 const API = 'http://localhost:8000';
 const WAN_IMAGE_DATAURI_CACHE = new Map();
-const VIDEO_MODEL_OPTIONS = [
+const DEFAULT_VIDEO_MODEL_OPTIONS = [
   {
     value: 'seedance2.0',
     label: 'Seedance 2.0（@图片锁定）',
@@ -1640,7 +1640,7 @@ const VIDEO_MODEL_OPTIONS = [
   }
 ];
 
-const OUTPUT_ASPECT_OPTIONS = [
+const DEFAULT_OUTPUT_ASPECT_OPTIONS = [
   {
     value: '16:9',
     label: '16:9 横屏',
@@ -1656,6 +1656,8 @@ const OUTPUT_ASPECT_OPTIONS = [
     promptLine: '统一竖屏构图，画幅固定为9:16（1080x1920）'
   }
 ];
+let VIDEO_MODEL_OPTIONS = [...DEFAULT_VIDEO_MODEL_OPTIONS];
+let OUTPUT_ASPECT_OPTIONS = [...DEFAULT_OUTPUT_ASPECT_OPTIONS];
 
 function normalizeOutputAspect(value) {
   const v = String(value || '').trim();
@@ -1671,6 +1673,44 @@ function getAspectMeta(value) {
 function getAspectRatioStyle(value) {
   const normalized = normalizeOutputAspect(value);
   return normalized === '9:16' ? '9 / 16' : '16 / 9';
+}
+
+function mapVideoModelOptions(videoModels) {
+  if (!videoModels || typeof videoModels !== 'object') return [...DEFAULT_VIDEO_MODEL_OPTIONS];
+  const options = Object.entries(videoModels).map(([key, meta]) => {
+    const label = meta?.label || key;
+    const copyHint = meta?.copy_hint || (
+      key === 'wan2.2'
+        ? '复制结果为结构化 JSON（input.prompt + input.img_url）。'
+        : '复制结果为提示词 + @素材名，适合 Seedance 工作流。'
+    );
+    return { value: key, label, copyHint };
+  });
+  return options.length ? options : [...DEFAULT_VIDEO_MODEL_OPTIONS];
+}
+
+function mapAspectOptions(aspects) {
+  if (!Array.isArray(aspects) || aspects.length === 0) return [...DEFAULT_OUTPUT_ASPECT_OPTIONS];
+  const mapped = aspects.map(item => {
+    const value = normalizeOutputAspect(item?.value || item?.id || item?.aspect || '16:9');
+    const label = item?.label || (value === '9:16' ? '9:16 竖屏' : '16:9 横屏');
+    const resolution = item?.resolution || (value === '9:16' ? '1080x1920' : '1920x1080');
+    const wanResolution = item?.wan_resolution || '1080P';
+    const promptLine = item?.prompt_line || (
+      value === '9:16'
+        ? '统一竖屏构图，画幅固定为9:16（1080x1920）'
+        : '统一横屏构图，画幅固定为16:9（1920x1080）'
+    );
+    return { value, label, resolution, wanResolution, promptLine };
+  });
+  const uniq = [];
+  const seen = new Set();
+  for (const opt of mapped) {
+    if (seen.has(opt.value)) continue;
+    seen.add(opt.value);
+    uniq.push(opt);
+  }
+  return uniq.length ? uniq : [...DEFAULT_OUTPUT_ASPECT_OPTIONS];
 }
 
 function appendAspectConstraint(promptText, outputAspect) {
@@ -2059,6 +2099,25 @@ function isSlotLocked({ images, assets, category, itemId, slot, lockValue }) {
   return String(ref.url) === String(slotUrl);
 }
 
+function countApprovedAssets(project) {
+  const assets = project?.assets || {};
+  const list = [...(assets.characters || []), ...(assets.scenes || [])];
+  return list.reduce((sum, entity) => sum + ((entity?.approved_assets || []).length), 0);
+}
+
+function hasAllCharacterAssets(project) {
+  const chars = project?.assets?.characters || [];
+  if (!chars.length) return false;
+  return chars.every(c => (c?.approved_assets || []).length > 0);
+}
+
+function hasExtractedAssetDefinitions(project) {
+  const assets = project?.assets || {};
+  const chars = assets?.characters || [];
+  const scenes = assets?.scenes || [];
+  return chars.length > 0 || scenes.length > 0;
+}
+
 function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
   const aspect = normalizeOutputAspect(outputAspect);
   const canvasHint = aspect === '9:16'
@@ -2126,10 +2185,11 @@ function Toasts({ toasts }) {
 const NAV = [
   { id: 'text-import', icon: '📄', label: '文本导入' },
   { id: 'story', icon: '📖', label: '剧本创作' },
-  { id: 'assets', icon: '🎨', label: '素材提取' },
+  { id: 'assets', icon: '🎨', label: '素材工作台' },
+  { id: 'asset-library', icon: '🗂️', label: '资产库' },
   { id: 'storyboard', icon: '🎬', label: '分镜生成' },
 ];
-const PIPELINE_IDS = ['text-import', 'story', 'assets', 'storyboard', 'video'];
+const PIPELINE_IDS = ['text-import', 'story', 'assets', 'asset-library', 'storyboard', 'video'];
 
 function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, onNewProject, onUploadScript, stageStatus = {} }) {
   const statusIconMap = {
@@ -2254,7 +2314,8 @@ function WorkspaceRail({
   const stages = [
     { id: 'text-import', icon: '📄', label: '文本导入' },
     { id: 'story', icon: '📖', label: '剧本创作' },
-    { id: 'assets', icon: '🎨', label: '素材提取' },
+    { id: 'assets', icon: '🎨', label: '素材工作台' },
+    { id: 'asset-library', icon: '🗂️', label: '资产库' },
     { id: 'storyboard', icon: '🎬', label: '分镜/视频' },
     { id: 'video', icon: '🎥', label: '视频状态' },
   ];
@@ -2977,7 +3038,7 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
                 background:'#d4edda',borderRadius:'6px',padding:'10px 14px',
                 fontSize:'13px',color:'#155724'
               }}>
-                ✓ 当前内容已是剧本格式，可直接进行素材提取
+                ✓ 当前内容已是剧本格式，可直接进入素材工作台
               </div>
             ) : (
               <>
@@ -3321,6 +3382,14 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
   );
   const [savingAspect, setSavingAspect] = useState(false);
+  const [wbEntityId, setWbEntityId] = useState('');
+  const [wbAssetType, setWbAssetType] = useState('R');
+  const [wbWorkflowType, setWbWorkflowType] = useState('text_driven');
+  const [wbOutfit, setWbOutfit] = useState('');
+  const [wbPrompt, setWbPrompt] = useState('');
+  const [wbBatchSize, setWbBatchSize] = useState(4);
+  const [wbGenLoading, setWbGenLoading] = useState(false);
+  const [wbContinueLoading, setWbContinueLoading] = useState({});
 
   useEffect(() => {
     if (project?.assets) setAssets(project.assets);
@@ -3335,6 +3404,23 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       loadAssetLibrary();
     }
   }, [project]);
+
+  useEffect(() => {
+    const firstEntity = (assetLibrary?.characters || [])[0]?.id
+      || (assetLibrary?.scenes || [])[0]?.id
+      || '';
+    if (!wbEntityId && firstEntity) setWbEntityId(firstEntity);
+  }, [assetLibrary]);
+
+  useEffect(() => {
+    if (!wbEntityId) return;
+    if (wbEntityId.startsWith('scene_') && !['M', 'R', 'G'].includes(wbAssetType)) {
+      setWbAssetType('M');
+    }
+    if (wbEntityId.startsWith('char_') && wbAssetType === 'M') {
+      setWbAssetType('R');
+    }
+  }, [wbEntityId]);
 
   async function loadImages() {
     try {
@@ -3355,6 +3441,43 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
         asset_groups: data.asset_groups || [],
       });
     } catch (_) {}
+  }
+
+  function getWorkbenchEntities() {
+    const chars = (assetLibrary?.characters || []).map(c => ({
+      id: c.id,
+      name: c.name || c.id,
+      label: `角色 · ${c.name || c.id}`,
+      sessions: c.generation_sessions || [],
+    }));
+    const scenes = (assetLibrary?.scenes || []).map(s => ({
+      id: s.id,
+      name: s.name || s.id,
+      label: `场景 · ${s.name || s.id}`,
+      sessions: s.generation_sessions || [],
+    }));
+    return [...chars, ...scenes];
+  }
+
+  function getWorkbenchTypeOptions(entityId) {
+    if (!entityId) return [];
+    if (entityId.startsWith('scene_')) {
+      return [
+        { value: 'M', label: '场景主图(M)' },
+        { value: 'R', label: '参考图(R)' },
+        { value: 'G', label: '拼合图(G)' },
+      ];
+    }
+    return [
+      { value: 'T', label: '三视图(T)' },
+      { value: 'S', label: '设定页(S)' },
+      { value: 'F', label: '正面(F)' },
+      { value: 'Si', label: '侧面(Si)' },
+      { value: 'B', label: '背面(B)' },
+      { value: 'O', label: '装扮(O)' },
+      { value: 'R', label: '参考图(R)' },
+      { value: 'G', label: '拼合图(G)' },
+    ];
   }
 
   async function uploadImage(category, itemId, view, file) {
@@ -3629,19 +3752,113 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     setGenLoading(g => ({...g, [`scene_${sceneId}`]: false}));
   }
 
+  async function generateWorkbenchSession() {
+    if (!imgApiKey) return toast('请先填写图片 API Key', 'error');
+    if (!wbEntityId) return toast('请先选择实体', 'error');
+    if (!wbPrompt.trim()) return toast('请填写生图提示词', 'error');
+    setWbGenLoading(true);
+    try {
+      const res = await fetch(`${API}/api/assets/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          entity_id: wbEntityId,
+          asset_type: wbAssetType,
+          outfit_label: wbOutfit || '',
+          img_api_key: imgApiKey,
+          batch_size: Math.max(1, Math.min(12, Number(wbBatchSize) || 1)),
+          recipe: {
+            workflow_type: wbWorkflowType,
+            prompt: wbPrompt.trim(),
+            constraint_prompt: '',
+            negative_prompt: '',
+            ref_images: [],
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '生成失败');
+      toast(`已生成 ${data.results?.length || 0} 张候选`, 'success');
+      await loadAssetLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`生成失败：${e.message || e}`, 'error');
+    }
+    setWbGenLoading(false);
+  }
+
+  async function updateWorkbenchResultStatus(entityId, sessionId, resultId, status) {
+    try {
+      const res = await fetch(`${API}/api/assets/result-status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          entity_id: entityId,
+          session_id: sessionId,
+          result_id: resultId,
+          status,
+          note: '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '状态更新失败');
+      toast(status === 'approved' ? '已批准并入库' : (status === 'rejected' ? '已标记淘汰' : '状态已更新'), 'success');
+      await loadAssetLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`状态更新失败：${e.message || e}`, 'error');
+    }
+  }
+
+  async function continueWorkbenchResult(entityId, sessionId, resultId) {
+    if (!imgApiKey) return toast('请先填写图片 API Key', 'error');
+    const key = `${sessionId}:${resultId}`;
+    setWbContinueLoading(prev => ({ ...prev, [key]: true }));
+    try {
+      const res = await fetch(`${API}/api/images/continue-from-result`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          entity_id: entityId,
+          session_id: sessionId,
+          result_id: resultId,
+          img_api_key: imgApiKey,
+          batch_size: Math.max(1, Math.min(12, Number(wbBatchSize) || 1)),
+          prompt_override: wbPrompt.trim() || '',
+          asset_type: wbAssetType,
+          outfit_label: wbOutfit || '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '继续生成失败');
+      toast(`继续生成成功：${data.results?.length || 0} 张`, 'success');
+      await loadAssetLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`继续生成失败：${e.message || e}`, 'error');
+    }
+    setWbContinueLoading(prev => ({ ...prev, [key]: false }));
+  }
+
   const chars = assets?.characters || [];
   const scenes = assets?.scenes || [];
   const charPrompts = assets?.prompts?.characters || [];
   const scenePrompts = assets?.prompts?.scenes || [];
   const lockAssets = assetLibrary || assets || { characters: [], scenes: [], asset_groups: [] };
   const aspectMeta = getAspectMeta(outputAspect);
+  const wbEntities = getWorkbenchEntities();
+  const wbCurrentEntity = wbEntities.find(e => e.id === wbEntityId) || null;
+  const wbSessions = wbCurrentEntity?.sessions || [];
   const filteredChars = chars.filter(c => c.name.includes(filterText) || (c.appearance||'').includes(filterText));
   const filteredScenes = scenes.filter(s => s.name.includes(filterText) || (s.description||'').includes(filterText));
 
   return (
     <div>
       <div className="section-header">
-        <h2>🎨 素材提取</h2>
+        <h2>🎨 素材工作台</h2>
         <div className="section-divider" />
         {assets && <span className="status-badge status-done">✓ {chars.length}个角色 · {scenes.length}个场景</span>}
       </div>
@@ -3703,6 +3920,105 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
             </div>
             <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'10px'}}>
               生图阶段确定画幅后，角色图、场景图、后续视频提示词都会沿用同一比例，避免后裁切和补边。
+            </div>
+
+            <div style={{border:'1px dashed var(--border)', borderRadius:'10px', padding:'10px', marginBottom:'12px', background:'var(--paper2)'}}>
+              <div style={{fontSize:'13px', fontWeight:700, marginBottom:'8px'}}>🎲 抽卡迭代工作台（会话制）</div>
+              <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap:'8px', marginBottom:'8px'}}>
+                <div>
+                  <div className="vp-label">实体</div>
+                  <select value={wbEntityId} onChange={e => setWbEntityId(e.target.value)} style={{width:'100%'}}>
+                    {wbEntities.map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <div className="vp-label">工作流</div>
+                  <select value={wbWorkflowType} onChange={e => setWbWorkflowType(e.target.value)} style={{width:'100%'}}>
+                    <option value="text_driven">文字驱动</option>
+                    <option value="outfit_swap">换装模式</option>
+                    <option value="img2img">图生图</option>
+                  </select>
+                </div>
+                <div>
+                  <div className="vp-label">素材类型</div>
+                  <select value={wbAssetType} onChange={e => setWbAssetType(e.target.value)} style={{width:'100%'}}>
+                    {getWorkbenchTypeOptions(wbEntityId).map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <div className="vp-label">批量张数</div>
+                  <input type="number" min="1" max="12" value={wbBatchSize} onChange={e => setWbBatchSize(e.target.value)} style={{width:'100%'}} />
+                </div>
+              </div>
+              <div style={{display:'grid', gridTemplateColumns:'1fr 220px', gap:'8px', marginBottom:'8px'}}>
+                <div>
+                  <div className="vp-label">生图提示词</div>
+                  <textarea
+                    value={wbPrompt}
+                    onChange={e => setWbPrompt(e.target.value)}
+                    placeholder="在这里写本轮抽卡提示词（中文）..."
+                    rows={3}
+                    style={{width:'100%', resize:'vertical'}}
+                  />
+                </div>
+                <div>
+                  <div className="vp-label">装扮标签（O类型）</div>
+                  <input value={wbOutfit} onChange={e => setWbOutfit(e.target.value)} placeholder="如：校服/便服" style={{width:'100%', marginBottom:'8px'}} />
+                  <button className="btn btn-primary btn-sm" disabled={wbGenLoading || !imgApiKey} onClick={generateWorkbenchSession}>
+                    {wbGenLoading ? '⏳ 生成中...' : '🎯 生成候选图'}
+                  </button>
+                </div>
+              </div>
+              <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'8px'}}>
+                当前实体：{wbCurrentEntity?.name || wbEntityId || '未选择'} · 最近会话 {(wbSessions || []).length} 条
+              </div>
+              {!!wbSessions.length && (
+                <div style={{display:'grid', gap:'8px', maxHeight:'380px', overflow:'auto', paddingRight:'4px'}}>
+                  {wbSessions.slice(0, 6).map(sess => (
+                    <div key={sess.session_id} style={{border:'1px solid var(--border)', borderRadius:'8px', padding:'8px', background:'white'}}>
+                      <div style={{display:'flex', gap:'8px', flexWrap:'wrap', marginBottom:'6px', fontSize:'11px', color:'var(--muted)'}}>
+                        <span style={{fontFamily:'JetBrains Mono, monospace'}}>{sess.session_id}</span>
+                        <span>{sess.workflow_type || 'text_driven'}</span>
+                        {sess.asset_type && <span>类型 {sess.asset_type}</span>}
+                        {sess.outfit_label && <span>装扮 {sess.outfit_label}</span>}
+                      </div>
+                      <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))', gap:'8px'}}>
+                        {(sess.results || []).map(r => {
+                          const rUrl = r?.url ? (String(r.url).startsWith('http') ? r.url : `${API}${r.url}`) : '';
+                          const rk = `${sess.session_id}:${r.id}`;
+                          return (
+                            <div key={r.id} style={{border:'1px solid var(--border)', borderRadius:'6px', overflow:'hidden', background:'var(--paper2)'}}>
+                              {rUrl ? (
+                                <img src={rUrl} alt={r.asset_id || r.id} style={{width:'100%', aspectRatio:'16 / 9', objectFit:'cover'}} />
+                              ) : (
+                                <div style={{height:'90px', display:'grid', placeItems:'center', color:'var(--muted)'}}>失败</div>
+                              )}
+                              <div style={{padding:'6px'}}>
+                                <div style={{fontSize:'10px', fontFamily:'JetBrains Mono, monospace'}}>{r.asset_id || r.id}</div>
+                                <div style={{fontSize:'10px', color:'var(--muted)', marginBottom:'4px'}}>状态：{r.status || 'draft'}</div>
+                                <div style={{display:'flex', gap:'4px', flexWrap:'wrap'}}>
+                                  <button className="btn btn-ghost btn-sm" disabled={!rUrl} onClick={() => updateWorkbenchResultStatus(wbEntityId, sess.session_id, r.id, 'approved')}>批准</button>
+                                  <button className="btn btn-ghost btn-sm" disabled={!rUrl} onClick={() => updateWorkbenchResultStatus(wbEntityId, sess.session_id, r.id, 'rejected')}>淘汰</button>
+                                  <button className="btn btn-ghost btn-sm" disabled={!rUrl || wbContinueLoading[rk]} onClick={() => continueWorkbenchResult(wbEntityId, sess.session_id, r.id)}>
+                                    {wbContinueLoading[rk] ? '继续中...' : '基于此继续'}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!wbSessions.length && (
+                <div style={{padding:'8px', border:'1px dashed var(--border)', borderRadius:'8px', fontSize:'12px', color:'var(--muted)'}}>
+                  该实体暂无会话记录。填写提示词后点击“生成候选图”开始迭代。
+                </div>
+              )}
             </div>
 
             {/* 搜索和 Tab */}
@@ -4138,6 +4454,672 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
 }
 
 // ─────────────────────────────────────────────────────
+// PAGE: 资产库
+// ─────────────────────────────────────────────────────
+function AssetLibraryPage({ project, imgApiKey, toast, onUpdated, onGoWorkbench, onOpenApiSettings }) {
+  const [library, setLibrary] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [tab, setTab] = useState('assets');
+  const [search, setSearch] = useState('');
+
+  const [uploadEntityId, setUploadEntityId] = useState('');
+  const [uploadAssetType, setUploadAssetType] = useState('R');
+  const [uploadOutfit, setUploadOutfit] = useState('');
+  const [uploadSourceNote, setUploadSourceNote] = useState('');
+  const [uploading, setUploading] = useState(false);
+
+  const [draftGroupLabel, setDraftGroupLabel] = useState('');
+  const [draftGroupDesc, setDraftGroupDesc] = useState('');
+  const [draftGroupLayout, setDraftGroupLayout] = useState('horizontal');
+  const [draftGroupGap, setDraftGroupGap] = useState(0);
+  const [draftGroupEntityId, setDraftGroupEntityId] = useState('');
+  const [draftGroupAssets, setDraftGroupAssets] = useState([]);
+  const [savingGroup, setSavingGroup] = useState(false);
+
+  const [genEntityId, setGenEntityId] = useState('');
+  const [genAssetType, setGenAssetType] = useState('R');
+  const [genWorkflowType, setGenWorkflowType] = useState('text_driven');
+  const [genOutfit, setGenOutfit] = useState('');
+  const [genPrompt, setGenPrompt] = useState('');
+  const [genBatchSize, setGenBatchSize] = useState(4);
+  const [genLoading, setGenLoading] = useState(false);
+  const [continueLoading, setContinueLoading] = useState({});
+
+  useEffect(() => {
+    if (!project?.id) return;
+    loadLibrary();
+  }, [project?.id]);
+
+  useEffect(() => {
+    const firstEntity = getAllEntities()[0]?.id || '';
+    if (!uploadEntityId && firstEntity) setUploadEntityId(firstEntity);
+    if (!draftGroupEntityId && firstEntity) setDraftGroupEntityId(firstEntity);
+    if (!genEntityId && firstEntity) setGenEntityId(firstEntity);
+  }, [library]);
+
+  useEffect(() => {
+    if (!uploadEntityId) return;
+    if (uploadEntityId.startsWith('scene_') && uploadAssetType !== 'M' && uploadAssetType !== 'R' && uploadAssetType !== 'G') {
+      setUploadAssetType('M');
+    }
+    if (uploadEntityId.startsWith('char_') && uploadAssetType === 'M') {
+      setUploadAssetType('R');
+    }
+  }, [uploadEntityId]);
+
+  useEffect(() => {
+    if (!genEntityId) return;
+    if (genEntityId.startsWith('scene_') && !['M', 'R', 'G'].includes(genAssetType)) {
+      setGenAssetType('M');
+    }
+    if (genEntityId.startsWith('char_') && genAssetType === 'M') {
+      setGenAssetType('R');
+    }
+  }, [genEntityId]);
+
+  async function loadLibrary() {
+    if (!project?.id) return;
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/api/assets/library/${project.id}`);
+      if (!res.ok) throw new Error('读取资产库失败');
+      const data = await res.json();
+      setLibrary(data);
+    } catch (e) {
+      toast(`资产库加载失败：${e.message || e}`, 'error');
+    }
+    setLoading(false);
+  }
+
+  function getAllEntities() {
+    const chars = (library?.characters || []).map(c => ({
+      id: c.id,
+      name: c.name || c.id,
+      category: 'characters',
+      label: `角色 · ${c.name || c.id}`,
+      approved: c.approved_assets || [],
+      sessions: c.generation_sessions || [],
+    }));
+    const scenes = (library?.scenes || []).map(s => ({
+      id: s.id,
+      name: s.name || s.id,
+      category: 'scenes',
+      label: `场景 · ${s.name || s.id}`,
+      approved: s.approved_assets || [],
+      sessions: s.generation_sessions || [],
+    }));
+    return [...chars, ...scenes];
+  }
+
+  function getAssetTypeOptions(entityId) {
+    if (!entityId) return [];
+    if (entityId.startsWith('scene_')) {
+      return [
+        { value: 'M', label: '场景主图(M)' },
+        { value: 'R', label: '参考图(R)' },
+        { value: 'G', label: '拼合图(G)' },
+      ];
+    }
+    return [
+      { value: 'T', label: '三视图(T)' },
+      { value: 'S', label: '设定页(S)' },
+      { value: 'F', label: '正面(F)' },
+      { value: 'Si', label: '侧面(Si)' },
+      { value: 'B', label: '背面(B)' },
+      { value: 'O', label: '装扮(O)' },
+      { value: 'R', label: '参考图(R)' },
+      { value: 'G', label: '拼合图(G)' },
+    ];
+  }
+
+  function getApprovedFlatList() {
+    const rows = [];
+    for (const e of getAllEntities()) {
+      for (const item of e.approved || []) {
+        rows.push({
+          ...item,
+          entity_id: e.id,
+          entity_name: e.name,
+          category: e.category,
+        });
+      }
+    }
+    return rows;
+  }
+
+  function getEntityRecord(entityId) {
+    return getAllEntities().find(e => e.id === entityId) || null;
+  }
+
+  async function uploadExternalAsset(file) {
+    if (!file) return;
+    if (!uploadEntityId) return toast('请选择归属实体', 'error');
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append('project_id', project.id);
+      form.append('entity_id', uploadEntityId);
+      form.append('asset_type', uploadAssetType);
+      form.append('outfit_label', uploadOutfit || '');
+      form.append('source_note', uploadSourceNote || '');
+      form.append('source', 'external_upload');
+      form.append('file', file);
+      const res = await fetch(`${API}/api/assets/upload`, { method: 'POST', body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '上传失败');
+      toast(`上传成功：${data.asset_id || data.filename || ''}`, 'success');
+      await loadLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`上传失败：${e.message || e}`, 'error');
+    }
+    setUploading(false);
+  }
+
+  async function generateSession() {
+    if (!imgApiKey) {
+      toast('请先在模型配置中填写图片 API Key', 'error');
+      return;
+    }
+    if (!genEntityId) return toast('请选择实体', 'error');
+    if (!genPrompt.trim()) return toast('请输入生图提示词', 'error');
+    setGenLoading(true);
+    try {
+      const payload = {
+        project_id: project.id,
+        entity_id: genEntityId,
+        asset_type: genAssetType,
+        outfit_label: genOutfit || '',
+        img_api_key: imgApiKey,
+        batch_size: Math.max(1, Math.min(12, Number(genBatchSize) || 1)),
+        recipe: {
+          workflow_type: genWorkflowType,
+          prompt: genPrompt.trim(),
+          constraint_prompt: '',
+          negative_prompt: '',
+          ref_images: [],
+        }
+      };
+      const res = await fetch(`${API}/api/assets/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '生成失败');
+      toast(`已生成 ${data.results?.length || 0} 张候选`, 'success');
+      await loadLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`生成失败：${e.message || e}`, 'error');
+    }
+    setGenLoading(false);
+  }
+
+  async function setResultStatus(entityId, sessionId, resultId, status) {
+    try {
+      const res = await fetch(`${API}/api/assets/result-status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          entity_id: entityId,
+          session_id: sessionId,
+          result_id: resultId,
+          status,
+          note: '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '状态更新失败');
+      toast(status === 'approved' ? '已批准并入库' : (status === 'rejected' ? '已标记淘汰' : '状态已更新'), 'success');
+      await loadLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`状态更新失败：${e.message || e}`, 'error');
+    }
+  }
+
+  async function continueFromResult(entityId, sessionId, resultId) {
+    if (!imgApiKey) {
+      toast('请先在模型配置中填写图片 API Key', 'error');
+      return;
+    }
+    const key = `${sessionId}:${resultId}`;
+    setContinueLoading(prev => ({ ...prev, [key]: true }));
+    try {
+      const res = await fetch(`${API}/api/images/continue-from-result`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          entity_id: entityId,
+          session_id: sessionId,
+          result_id: resultId,
+          img_api_key: imgApiKey,
+          batch_size: Math.max(1, Math.min(12, Number(genBatchSize) || 1)),
+          prompt_override: genPrompt.trim() || '',
+          asset_type: genAssetType,
+          outfit_label: genOutfit || '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '继续生成失败');
+      toast(`继续生成成功：${data.results?.length || 0} 张`, 'success');
+      await loadLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`继续生成失败：${e.message || e}`, 'error');
+    }
+    setContinueLoading(prev => ({ ...prev, [key]: false }));
+  }
+
+  function toggleDraftAsset(assetId) {
+    setDraftGroupAssets(prev => (
+      prev.includes(assetId)
+        ? prev.filter(x => x !== assetId)
+        : [...prev, assetId]
+    ));
+  }
+
+  async function createGroupAndCompose() {
+    if (!draftGroupLabel.trim()) return toast('请填写资产组名称', 'error');
+    if (!draftGroupAssets.length) return toast('请先选择至少一张资产加入组', 'error');
+    setSavingGroup(true);
+    try {
+      const frames = draftGroupAssets.map((assetId, i) => ({ order: i + 1, asset_id: assetId, note: '' }));
+      const upsertRes = await fetch(`${API}/api/assets/groups/upsert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          label: draftGroupLabel.trim(),
+          description: draftGroupDesc,
+          layout: draftGroupLayout,
+          gap: Number(draftGroupGap) || 0,
+          frames,
+        })
+      });
+      const upsertData = await upsertRes.json().catch(() => ({}));
+      if (!upsertRes.ok) throw new Error(upsertData.detail || '资产组保存失败');
+      const gid = upsertData?.group?.group_id;
+      if (!gid) throw new Error('后端未返回 group_id');
+
+      const composeUrl = new URL(`${API}/api/assets/groups/${gid}/compose`);
+      composeUrl.searchParams.set('project_id', project.id);
+      if (draftGroupEntityId) composeUrl.searchParams.set('entity_id', draftGroupEntityId);
+      const composeRes = await fetch(composeUrl.toString(), { method: 'POST' });
+      const composeData = await composeRes.json().catch(() => ({}));
+      if (!composeRes.ok) throw new Error(composeData.detail || '拼合失败');
+      toast('资产组已创建并拼合完成', 'success');
+      setDraftGroupAssets([]);
+      setDraftGroupLabel('');
+      setDraftGroupDesc('');
+      await loadLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`资产组操作失败：${e.message || e}`, 'error');
+    }
+    setSavingGroup(false);
+  }
+
+  async function recomposeGroup(groupId) {
+    if (!groupId) return;
+    try {
+      const composeUrl = new URL(`${API}/api/assets/groups/${groupId}/compose`);
+      composeUrl.searchParams.set('project_id', project.id);
+      if (draftGroupEntityId) composeUrl.searchParams.set('entity_id', draftGroupEntityId);
+      const res = await fetch(composeUrl.toString(), { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '拼合失败');
+      toast('资产组拼合完成', 'success');
+      await loadLibrary();
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`拼合失败：${e.message || e}`, 'error');
+    }
+  }
+
+  const entityList = getAllEntities();
+  const searchText = String(search || '').trim();
+
+  const filteredEntities = entityList.filter(e => {
+    if (!searchText) return true;
+    const hitName = String(e.name || '').includes(searchText);
+    const hitId = String(e.id || '').includes(searchText);
+    const hitAssets = (e.approved || []).some(a => String(a.asset_id || '').includes(searchText));
+    return hitName || hitId || hitAssets;
+  });
+
+  const approvedTotal = library?.stats?.approved_total ?? getApprovedFlatList().length;
+  const draftTotal = library?.stats?.draft_total ?? 0;
+  const currentGenEntity = getEntityRecord(genEntityId);
+  const currentSessions = currentGenEntity?.sessions || [];
+
+  return (
+    <div>
+      <div className="section-header">
+        <h2>🗂️ 资产库</h2>
+        <div className="section-divider" />
+        <span className={`status-badge ${hasAllCharacterAssets(project) ? 'status-done' : 'status-pending'}`}>
+          {hasAllCharacterAssets(project) ? '✓ 角色素材齐备' : '○ 仍有角色缺素材'}
+        </span>
+      </div>
+
+      <div className="card">
+        <div className="card-header"><span className="step-num">1</span>资产概览与上传</div>
+        <div className="card-body">
+          <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap:'8px', marginBottom:'12px'}}>
+            <div className="config-item"><div className="config-label">已批准资产</div><div className="config-value">{approvedTotal}</div></div>
+            <div className="config-item"><div className="config-label">待筛选草稿</div><div className="config-value">{draftTotal}</div></div>
+            <div className="config-item"><div className="config-label">资产组</div><div className="config-value">{(library?.asset_groups || []).length}</div></div>
+          </div>
+
+          <div style={{display:'flex', gap:'8px', flexWrap:'wrap', marginBottom:'10px'}}>
+            <button className={`tab ${tab==='assets'?'active':''}`} onClick={() => setTab('assets')}>单张资产</button>
+            <button className={`tab ${tab==='groups'?'active':''}`} onClick={() => setTab('groups')}>资产组</button>
+            <input
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="搜索角色/场景/asset_id"
+              style={{marginLeft:'auto', minWidth:'260px', background:'var(--paper2)', border:'1px solid var(--border)', borderRadius:'6px', padding:'6px 10px'}}
+            />
+          </div>
+
+          <div style={{border:'1px dashed var(--border)', borderRadius:'8px', padding:'10px', marginBottom:'12px'}}>
+            <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'8px'}}>上传外部图片到资产库</div>
+            <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))', gap:'8px'}}>
+              <div>
+                <div className="vp-label">归属实体</div>
+                <select value={uploadEntityId} onChange={e => setUploadEntityId(e.target.value)} style={{width:'100%'}}>
+                  {entityList.map(e => (
+                    <option key={e.id} value={e.id}>{e.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <div className="vp-label">素材类型</div>
+                <select value={uploadAssetType} onChange={e => setUploadAssetType(e.target.value)} style={{width:'100%'}}>
+                  {getAssetTypeOptions(uploadEntityId).map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <div className="vp-label">装扮标签（O类型）</div>
+                <input value={uploadOutfit} onChange={e => setUploadOutfit(e.target.value)} placeholder="如：校服/便服" style={{width:'100%'}} />
+              </div>
+              <div>
+                <div className="vp-label">来源备注</div>
+                <input value={uploadSourceNote} onChange={e => setUploadSourceNote(e.target.value)} placeholder="如：外部平台生成" style={{width:'100%'}} />
+              </div>
+            </div>
+            <div style={{display:'flex', gap:'8px', marginTop:'8px', alignItems:'center'}}>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={uploading}
+                onClick={() => {
+                  const input = document.createElement('input');
+                  input.type = 'file';
+                  input.accept = 'image/*';
+                  input.onchange = e => uploadExternalAsset(e.target.files?.[0]);
+                  input.click();
+                }}
+              >
+                {uploading ? '⏳ 上传中...' : '📤 上传并入库'}
+              </button>
+              <button className="btn btn-ghost btn-sm" onClick={onGoWorkbench}>去素材工作台继续生图</button>
+            </div>
+          </div>
+
+          {loading && <div className="loading-bar" />}
+        </div>
+      </div>
+
+      {false && (
+      <div className="card">
+        <div className="card-header"><span className="step-num">1.5</span>抽卡迭代工作台（会话制）</div>
+        <div className="card-body">
+          <div className="model-config-hint" style={{marginBottom:'10px'}}>
+            <div className="left">
+              <span>{imgApiKey ? '✅' : '⚠️'}</span>
+              <span>{imgApiKey ? '图片模型已配置，可直接抽卡迭代' : '图片模型未配置，无法调用生图接口'}</span>
+            </div>
+            <button className="btn btn-ghost btn-sm" onClick={onOpenApiSettings}>打开 API 配置中心</button>
+          </div>
+
+          <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap:'8px', marginBottom:'8px'}}>
+            <div>
+              <div className="vp-label">实体</div>
+              <select value={genEntityId} onChange={e => setGenEntityId(e.target.value)} style={{width:'100%'}}>
+                {entityList.map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <div className="vp-label">工作流</div>
+              <select value={genWorkflowType} onChange={e => setGenWorkflowType(e.target.value)} style={{width:'100%'}}>
+                <option value="text_driven">文字驱动</option>
+                <option value="outfit_swap">换装模式</option>
+                <option value="img2img">图生图</option>
+              </select>
+            </div>
+            <div>
+              <div className="vp-label">素材类型</div>
+              <select value={genAssetType} onChange={e => setGenAssetType(e.target.value)} style={{width:'100%'}}>
+                {getAssetTypeOptions(genEntityId).map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <div className="vp-label">批量张数</div>
+              <input type="number" min="1" max="12" value={genBatchSize} onChange={e => setGenBatchSize(e.target.value)} style={{width:'100%'}} />
+            </div>
+          </div>
+          <div style={{display:'grid', gridTemplateColumns:'1fr 240px', gap:'8px', marginBottom:'8px'}}>
+            <div>
+              <div className="vp-label">提示词</div>
+              <textarea
+                value={genPrompt}
+                onChange={e => setGenPrompt(e.target.value)}
+                placeholder="输入该实体本轮生图提示词（中文）..."
+                rows={4}
+                style={{width:'100%', resize:'vertical'}}
+              />
+            </div>
+            <div>
+              <div className="vp-label">装扮标签（O类型）</div>
+              <input value={genOutfit} onChange={e => setGenOutfit(e.target.value)} placeholder="如：校服/便服" style={{width:'100%', marginBottom:'8px'}} />
+              <button className="btn btn-primary btn-sm" disabled={genLoading || !imgApiKey} onClick={generateSession}>
+                {genLoading ? '⏳ 生成中...' : '🎲 生成候选图'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'8px'}}>
+            当前实体：{currentGenEntity?.name || genEntityId} · 历史会话 {(currentSessions || []).length} 条
+          </div>
+          <div style={{display:'grid', gap:'10px'}}>
+            {(currentSessions || []).slice(0, 6).map(sess => (
+              <div key={sess.session_id} style={{border:'1px solid var(--border)', borderRadius:'8px', padding:'8px', background:'var(--paper2)'}}>
+                <div style={{display:'flex', gap:'8px', alignItems:'center', marginBottom:'6px', flexWrap:'wrap'}}>
+                  <span style={{fontFamily:'JetBrains Mono, monospace', fontSize:'11px'}}>{sess.session_id}</span>
+                  <span style={{fontSize:'11px', color:'var(--muted)'}}>{sess.workflow_type || 'text_driven'}</span>
+                  {sess.asset_type && <span style={{fontSize:'11px', color:'var(--muted)'}}>类型 {sess.asset_type}</span>}
+                  {sess.outfit_label && <span style={{fontSize:'11px', color:'var(--muted)'}}>装扮 {sess.outfit_label}</span>}
+                </div>
+                <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))', gap:'8px'}}>
+                  {(sess.results || []).map(r => {
+                    const url = r?.url ? (String(r.url).startsWith('http') ? r.url : `${API}${r.url}`) : '';
+                    const key = `${sess.session_id}:${r.id}`;
+                    return (
+                      <div key={r.id} style={{border:'1px solid var(--border)', borderRadius:'6px', overflow:'hidden', background:'white'}}>
+                        {url ? (
+                          <img src={url} alt={r.asset_id || r.id} style={{width:'100%', aspectRatio:'16 / 9', objectFit:'cover'}} />
+                        ) : (
+                          <div style={{height:'90px', display:'grid', placeItems:'center', color:'var(--muted)'}}>失败</div>
+                        )}
+                        <div style={{padding:'6px'}}>
+                          <div style={{fontSize:'10px', fontFamily:'JetBrains Mono, monospace'}}>{r.asset_id || r.id}</div>
+                          <div style={{fontSize:'10px', color:'var(--muted)', marginBottom:'4px'}}>状态：{r.status || 'draft'}</div>
+                          <div style={{display:'flex', gap:'4px', flexWrap:'wrap'}}>
+                            <button className="btn btn-ghost btn-sm" disabled={!url} onClick={() => setResultStatus(genEntityId, sess.session_id, r.id, 'approved')}>批准</button>
+                            <button className="btn btn-ghost btn-sm" disabled={!url} onClick={() => setResultStatus(genEntityId, sess.session_id, r.id, 'rejected')}>淘汰</button>
+                            <button className="btn btn-ghost btn-sm" disabled={!url || continueLoading[key]} onClick={() => continueFromResult(genEntityId, sess.session_id, r.id)}>
+                              {continueLoading[key] ? '继续中...' : '基于此继续'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            {!currentSessions.length && (
+              <div style={{padding:'10px', border:'1px dashed var(--border)', borderRadius:'8px', color:'var(--muted)'}}>
+                该实体还没有会话记录。先填写提示词并点击“生成候选图”。
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+      )}
+
+      {tab === 'assets' && (
+        <div className="card">
+          <div className="card-header"><span className="step-num">2</span>单张资产管理</div>
+          <div className="card-body">
+            {!filteredEntities.length && (
+              <div className="empty-state" style={{padding:'20px'}}>暂无可展示资产</div>
+            )}
+            {filteredEntities.map(entity => (
+              <div key={entity.id} style={{marginBottom:'14px', border:'1px solid var(--border)', borderRadius:'10px', padding:'10px'}}>
+                <div style={{display:'flex', alignItems:'center', gap:'8px', marginBottom:'8px'}}>
+                  <b>{entity.category === 'characters' ? '👤' : '🏞️'} {entity.name}</b>
+                  <span style={{fontSize:'11px', color:'var(--muted)'}}>{entity.id}</span>
+                  <span className="status-badge status-done">{(entity.approved || []).length} 张</span>
+                </div>
+                <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(180px,1fr))', gap:'8px'}}>
+                  {(entity.approved || []).map(item => {
+                    const imgSrc = String(item.url || '').startsWith('http') ? item.url : `${API}${item.url || ''}`;
+                    const inDraft = draftGroupAssets.includes(item.asset_id);
+                    return (
+                      <div key={item.asset_id} style={{border:'1px solid var(--border)', borderRadius:'8px', overflow:'hidden', background:'var(--paper2)'}}>
+                        {item.url ? (
+                          <img src={imgSrc} alt={item.asset_id} style={{width:'100%', aspectRatio:getAspectRatioStyle(project?.storyboard_settings?.output_aspect || '16:9'), objectFit:'cover'}} />
+                        ) : (
+                          <div style={{height:'110px', display:'grid', placeItems:'center', color:'var(--muted)'}}>无图</div>
+                        )}
+                        <div style={{padding:'6px 8px'}}>
+                          <div style={{fontSize:'11px', fontFamily:'JetBrains Mono, monospace'}}>{item.asset_id}</div>
+                          <div style={{fontSize:'11px', color:'var(--muted)'}}>
+                            {formatApprovedAssetLabel(item)}
+                            {item?.source ? ` · ${item.source}` : ''}
+                          </div>
+                          <div style={{display:'flex', gap:'6px', marginTop:'6px', flexWrap:'wrap'}}>
+                            <button className="btn btn-ghost btn-sm" onClick={() => navigator.clipboard.writeText(item.url || '')}>复制URL</button>
+                            <button className={`btn btn-sm ${inDraft ? '' : 'btn-ghost'}`} onClick={() => toggleDraftAsset(item.asset_id)}>
+                              {inDraft ? '已加入组草稿' : '加入组草稿'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'groups' && (
+        <div className="card">
+          <div className="card-header"><span className="step-num">2</span>资产组（多图参考）</div>
+          <div className="card-body">
+            <div style={{border:'1px dashed var(--border)', borderRadius:'8px', padding:'10px', marginBottom:'12px'}}>
+              <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'8px'}}>
+                已选 {draftGroupAssets.length} 张加入当前组草稿（先在“单张资产”页勾选）
+              </div>
+              <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))', gap:'8px'}}>
+                <div>
+                  <div className="vp-label">组名称</div>
+                  <input value={draftGroupLabel} onChange={e => setDraftGroupLabel(e.target.value)} placeholder="如：走廊推门进教室" style={{width:'100%'}} />
+                </div>
+                <div>
+                  <div className="vp-label">拼合布局</div>
+                  <select value={draftGroupLayout} onChange={e => setDraftGroupLayout(e.target.value)} style={{width:'100%'}}>
+                    <option value="horizontal">横向拼接</option>
+                    <option value="grid_3x3">九宫格 3x3</option>
+                    <option value="grid_4x4">十六宫格 4x4</option>
+                  </select>
+                </div>
+                <div>
+                  <div className="vp-label">间距</div>
+                  <input type="number" min="0" value={draftGroupGap} onChange={e => setDraftGroupGap(e.target.value)} style={{width:'100%'}} />
+                </div>
+                <div>
+                  <div className="vp-label">拼合图归属实体</div>
+                  <select value={draftGroupEntityId} onChange={e => setDraftGroupEntityId(e.target.value)} style={{width:'100%'}}>
+                    {entityList.map(e => (
+                      <option key={e.id} value={e.id}>{e.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div style={{marginTop:'8px'}}>
+                <div className="vp-label">用途描述</div>
+                <textarea value={draftGroupDesc} onChange={e => setDraftGroupDesc(e.target.value)} rows={2} style={{width:'100%'}} />
+              </div>
+              <div style={{display:'flex', gap:'8px', marginTop:'8px'}}>
+                <button className="btn btn-primary btn-sm" disabled={savingGroup} onClick={createGroupAndCompose}>
+                  {savingGroup ? '⏳ 处理中...' : '📦 创建并拼合资产组'}
+                </button>
+                <button className="btn btn-ghost btn-sm" onClick={() => setDraftGroupAssets([])} disabled={savingGroup}>
+                  清空组草稿
+                </button>
+              </div>
+            </div>
+
+            <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(280px,1fr))', gap:'10px'}}>
+              {(library?.asset_groups || []).map(group => {
+                const composedSrc = group?.composed_url
+                  ? (String(group.composed_url).startsWith('http') ? group.composed_url : `${API}${group.composed_url}`)
+                  : '';
+                return (
+                  <div key={group.group_id} style={{border:'1px solid var(--border)', borderRadius:'8px', background:'var(--paper2)', overflow:'hidden'}}>
+                    {composedSrc ? (
+                      <img src={composedSrc} alt={group.label || group.group_id} style={{width:'100%', aspectRatio:'16 / 9', objectFit:'cover'}} />
+                    ) : (
+                      <div style={{height:'120px', display:'grid', placeItems:'center', color:'var(--muted)'}}>未拼合</div>
+                    )}
+                    <div style={{padding:'8px'}}>
+                      <div style={{fontWeight:600}}>{group.label || group.group_id}</div>
+                      <div style={{fontSize:'11px', color:'var(--muted)'}}>
+                        {group.group_id} · {group.layout || 'horizontal'} · {(group.frames || []).length} 张
+                      </div>
+                      <div style={{display:'flex', gap:'6px', marginTop:'8px', flexWrap:'wrap'}}>
+                        <button className="btn btn-ghost btn-sm" onClick={() => recomposeGroup(group.group_id)}>重新拼合</button>
+                        {group.composed_url && (
+                          <button className="btn btn-ghost btn-sm" onClick={() => navigator.clipboard.writeText(group.composed_url)}>
+                            复制拼合图URL
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────
 // PAGE: 分镜生成 V2
 // ─────────────────────────────────────────────────────
 
@@ -4276,7 +5258,7 @@ function FrameCard({
   async function copy() {
     if (wanPreparing) return;
     if (isSeedance && !canUseForVideo) {
-      toast(`请先在「素材提取」页为以下角色锁定参考图：${missingCharLocks.join('、')}`, 'error');
+      toast(`请先在「素材工作台」页为以下角色锁定参考图：${missingCharLocks.join('、')}`, 'error');
       return;
     }
     if (isWan && !wanPrimaryRef) {
@@ -5387,6 +6369,8 @@ function App() {
   const [videoStatusEndpoint, setVideoStatusEndpoint] = useState(() => localStorage.getItem('manga_video_status_endpoint') || '');
   const [seedanceModelId, setSeedanceModelId] = useState(() => localStorage.getItem('manga_video_seedance_model_id') || '');
   const [wanModelId, setWanModelId] = useState(() => localStorage.getItem('manga_video_wan_model_id') || '');
+  const [videoModelOptions, setVideoModelOptions] = useState(() => [...DEFAULT_VIDEO_MODEL_OPTIONS]);
+  const [outputAspectOptions, setOutputAspectOptions] = useState(() => [...DEFAULT_OUTPUT_ASPECT_OPTIONS]);
   const [showNewProject, setShowNewProject] = useState(false);
   const [showUploadScript, setShowUploadScript] = useState(false);
   const [showApiSettings, setShowApiSettings] = useState(false);
@@ -5394,6 +6378,9 @@ function App() {
   const pipelineEsRef = useRef(null);
 
   useEffect(() => { loadProjects(); }, []);
+  useEffect(() => {
+    loadRuntimeConfig();
+  }, []);
   useEffect(() => {
     if (currentProjectMeta) loadProjectData(currentProjectMeta.id);
   }, [currentProjectMeta]);
@@ -5427,6 +6414,20 @@ function App() {
     } catch(e) {}
   }
 
+  async function loadRuntimeConfig() {
+    try {
+      const res = await fetch(`${API}/api/config/all`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const vmOptions = mapVideoModelOptions(data?.video_models);
+      const aspectOptions = mapAspectOptions(data?.output_aspects);
+      VIDEO_MODEL_OPTIONS = [...vmOptions];
+      OUTPUT_ASPECT_OPTIONS = [...aspectOptions];
+      setVideoModelOptions(vmOptions);
+      setOutputAspectOptions(aspectOptions);
+    } catch (_) {}
+  }
+
   async function loadProjectData(id) {
     try {
       const res = await fetch(`${API}/api/projects/${id}`);
@@ -5451,7 +6452,8 @@ function App() {
   const PAGE_TITLES = {
     'text-import': '文本导入',
     story: '剧本创作',
-    assets: '素材提取 & 提示词',
+    assets: '素材工作台',
+    'asset-library': '资产库',
     storyboard: '分镜生成',
   };
 
@@ -5467,6 +6469,7 @@ function App() {
         'text-import': 'pending',
         'story': 'pending',
         'assets': 'pending',
+        'asset-library': 'pending',
         'storyboard': 'pending',
         'video': 'pending',
       };
@@ -5477,7 +6480,9 @@ function App() {
     // 剧本：如果有故事文本，则完成
     status['story'] = mergedProject.story ? 'completed' : 'pending';
     // 素材：如果有资产数据，则完成；否则等待
-    status['assets'] = mergedProject.assets ? 'completed' : 'pending';
+    status['assets'] = hasExtractedAssetDefinitions(mergedProject) ? 'completed' : 'pending';
+    // 资产库：所有角色至少一张已批准素材才完成
+    status['asset-library'] = hasAllCharacterAssets(mergedProject) ? 'completed' : 'pending';
     // 分镜：如果有故事板数据，则完成
     status['storyboard'] = mergedProject.storyboard ? 'completed' : 'pending';
     // 视频：如果有视频结果，则完成
@@ -5492,6 +6497,7 @@ function App() {
         'text-import': 'pending',
         'story': 'pending',
         'assets': 'pending',
+        'asset-library': 'pending',
         'storyboard': 'pending',
         'video': 'pending',
       });
@@ -5507,7 +6513,10 @@ function App() {
         newStatus['story'] = mergedProject.story ? 'completed' : 'pending';
       }
       if (prev['assets'] !== 'running') {
-        newStatus['assets'] = mergedProject.assets ? 'completed' : 'pending';
+        newStatus['assets'] = hasExtractedAssetDefinitions(mergedProject) ? 'completed' : 'pending';
+      }
+      if (prev['asset-library'] !== 'running') {
+        newStatus['asset-library'] = hasAllCharacterAssets(mergedProject) ? 'completed' : 'pending';
       }
       if (prev['storyboard'] !== 'running') {
         newStatus['storyboard'] = mergedProject.storyboard ? 'completed' : 'pending';
@@ -5629,6 +6638,16 @@ function App() {
                       imgApiKey={imgApiKey}
                       onOpenApiSettings={() => setShowApiSettings(true)}
                       onUpdated={refreshProject}
+                    />
+                  )}
+                  {page === 'asset-library' && (
+                    <AssetLibraryPage
+                      project={mergedProject}
+                      imgApiKey={imgApiKey}
+                      toast={toast}
+                      onUpdated={refreshProject}
+                      onGoWorkbench={() => setPage('assets')}
+                      onOpenApiSettings={() => setShowApiSettings(true)}
                     />
                   )}
                   {page === 'storyboard' && (

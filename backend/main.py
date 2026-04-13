@@ -206,6 +206,38 @@ def _get_image_size(project_id: str) -> tuple[int, int, str]:
     return w, h, aspect
 
 
+def _asset_library_stage_state(assets: Optional[dict]) -> tuple[str, str]:
+    """
+    资产库阶段判定：
+    - 无素材结构：pending
+    - 角色列表为空：pending
+    - 任一角色没有 approved_assets：pending
+    - 全部角色至少一张 approved_assets：completed
+    """
+    if not isinstance(assets, dict):
+        return "pending", "资产库待构建"
+    characters = assets.get("characters") or []
+    if not characters:
+        return "pending", "尚未提取角色素材"
+
+    missing = []
+    for c in characters:
+        approved = (c or {}).get("approved_assets") or []
+        if len(approved) == 0:
+            missing.append((c or {}).get("name") or (c or {}).get("id") or "未命名角色")
+    if missing:
+        head = "、".join(missing[:4])
+        suffix = " 等" if len(missing) > 4 else ""
+        return "pending", f"待补齐角色素材：{head}{suffix}"
+    return "completed", "资产库已就绪（角色均有可用素材）"
+
+
+async def _publish_asset_library_stage(project_id: str, assets: Optional[dict] = None):
+    source = assets if isinstance(assets, dict) else _load_assets_library(project_id, persist=False)
+    status, message = _asset_library_stage_state(source)
+    await publish_pipeline_event(project_id, "asset-library", status, message)
+
+
 def _safe_asset_name(text: str, fallback: str = "asset") -> str:
     v = (text or "").replace("/", "_").replace("\\", "_").replace(" ", "_").strip("_")
     return v or fallback
@@ -835,7 +867,7 @@ async def api_project_pipeline_events(project_id: str):
     事件格式：
     {
         "type": "stage_update",
-        "stage": "story",           # 阶段标识：text-import, story, assets, storyboard, video
+        "stage": "story",           # 阶段标识：text-import, story, assets, asset-library, storyboard, video
         "status": "running",        # 状态：pending, running, completed, failed
         "message": "正在生成故事...", # 可选消息
         "progress": 0.5,            # 可选进度 0-1
@@ -856,10 +888,12 @@ async def api_project_pipeline_events(project_id: str):
             storyboard = get_storyboard(project_id)
             video_results = get_video_results(project_id)
 
+            asset_library_status, _asset_library_message = _asset_library_stage_state(assets)
             initial_events = [
                 {"type": "stage_update", "stage": "text-import", "status": "completed" if story else "pending", "timestamp": datetime.now().isoformat()},
                 {"type": "stage_update", "stage": "story", "status": "completed" if story else "pending", "timestamp": datetime.now().isoformat()},
                 {"type": "stage_update", "stage": "assets", "status": "completed" if assets else "pending", "timestamp": datetime.now().isoformat()},
+                {"type": "stage_update", "stage": "asset-library", "status": asset_library_status, "timestamp": datetime.now().isoformat()},
                 {"type": "stage_update", "stage": "storyboard", "status": "completed" if storyboard else "pending", "timestamp": datetime.now().isoformat()},
                 {"type": "stage_update", "stage": "video", "status": "completed" if video_results and len(video_results) > 0 else "pending", "timestamp": datetime.now().isoformat()},
             ]
@@ -992,6 +1026,7 @@ async def upload_script(
     # 发布管道事件
     await publish_pipeline_event(project_id, "text-import", "completed", "剧本文件上传完成")
     await publish_pipeline_event(project_id, "story", "completed", "剧本导入完成")
+    await publish_pipeline_event(project_id, "asset-library", "pending", "等待素材入库")
 
     return {
         "project": project_meta,
@@ -1036,6 +1071,7 @@ async def story_generate(req: StoryRequest):
     # 发布管道事件
     await publish_pipeline_event(req.project_id, "story", "completed", "剧本生成完成")
     await publish_pipeline_event(req.project_id, "assets", "pending", "素材已重置")
+    await publish_pipeline_event(req.project_id, "asset-library", "pending", "资产库已重置")
     await publish_pipeline_event(req.project_id, "storyboard", "pending", "分镜已重置")
     return result
 
@@ -1143,6 +1179,7 @@ async def story_generate_stream(
             # 异步发布管道事件，不阻塞流
             asyncio.create_task(publish_pipeline_event(project_id, "story", "completed", "剧本生成完成"))
             asyncio.create_task(publish_pipeline_event(project_id, "assets", "pending", "素材已重置"))
+            asyncio.create_task(publish_pipeline_event(project_id, "asset-library", "pending", "资产库已重置"))
             asyncio.create_task(publish_pipeline_event(project_id, "storyboard", "pending", "分镜已重置"))
 
         except Exception as e:
@@ -1398,6 +1435,7 @@ async def assets_extract(req: ExtractRequest):
     sync_asset_folders(req.project_id, assets, previous_assets)
     # 发布完成事件
     await publish_pipeline_event(req.project_id, "assets", "completed", "素材提取完成")
+    await _publish_asset_library_stage(req.project_id, assets)
     return assets
 
 
@@ -1508,6 +1546,7 @@ async def upload_asset(
     }
     _append_approved_asset(assets, entity_id, approved_item)
     save_assets(project_id, assets)
+    await _publish_asset_library_stage(project_id, assets)
     return approved_item
 
 
@@ -1697,6 +1736,7 @@ async def approve_generation_result(req: ApproveGenerationResultRequest):
     }
     _append_approved_asset(assets, req.entity_id, approved_item)
     save_assets(req.project_id, assets)
+    await _publish_asset_library_stage(req.project_id, assets)
     return {"ok": True, "approved_asset": approved_item}
 
 
@@ -1748,6 +1788,7 @@ async def update_generation_result_status(req: UpdateGenerationResultStatusReque
         _append_approved_asset(assets, req.entity_id, approved_asset)
 
     save_assets(req.project_id, assets)
+    await _publish_asset_library_stage(req.project_id, assets)
     return {"ok": True, "result": result, "approved_asset": approved_asset}
 
 
@@ -1974,6 +2015,7 @@ async def compose_asset_group(group_id: str, project_id: str, entity_id: str = "
     group["composed_at"] = _now_iso()
     group["updated_at"] = _now_iso()
     save_assets(project_id, assets)
+    await _publish_asset_library_stage(project_id, assets)
     return {"ok": True, "group_id": group_id, "composed_url": url, "composed_asset": composed_asset}
 
 
@@ -2041,6 +2083,7 @@ async def upload_image(
         }
         _append_approved_asset(assets, item_id, approved_item)
         save_assets(project_id, assets)
+    await _publish_asset_library_stage(project_id, assets)
     return {"path": path, "url": url, "filename": filename}
 
 

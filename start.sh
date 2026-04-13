@@ -64,11 +64,14 @@ mark_frontend_opened() {
 }
 
 open_frontend() {
-    local url="file://$ROOT/frontend/index.html"
+    local base_url="file://$ROOT/frontend/index.html"
+    local ts
+    ts="$(date +%s)"
+    local open_url="${base_url}?_v=${ts}"
     local pid
     pid="$(backend_pid)"
     local already_marked_recent=0
-    if frontend_marked_recent_for_pid "$pid" 15; then
+    if frontend_marked_recent_for_pid "$pid" 5; then
         already_marked_recent=1
     fi
 
@@ -77,7 +80,8 @@ open_frontend() {
     if [ "$(uname)" = "Darwin" ]; then
         local script_out=""
         script_out="$(/usr/bin/osascript << ASEOF 2>/dev/null || true
-set targetURL to "$url"
+set targetBaseURL to "$base_url"
+set targetOpenURL to "$open_url"
 set found to false
 set failedByPermission to false
 
@@ -89,8 +93,8 @@ try
                 set ti to (index of w)
                 repeat with i from 1 to count of tabs of w
                     set t to tab i of w
-                    if (URL of t) starts with targetURL then
-                        set URL of t to targetURL
+                    if (URL of t) starts with targetBaseURL then
+                        set URL of t to targetOpenURL
                         set active tab index of w to i
                         set index of w to 1
                         activate
@@ -114,8 +118,8 @@ if not found then
                 repeat with w in windows
                     repeat with i from 1 to count of tabs of w
                         set t to tab i of w
-                        if (URL of t) starts with targetURL then
-                            set URL of t to targetURL
+                        if (URL of t) starts with targetBaseURL then
+                            set URL of t to targetOpenURL
                             set active tab index of w to i
                             set index of w to 1
                             activate
@@ -140,8 +144,8 @@ if not found then
                 repeat with w in windows
                     repeat with i from 1 to count of tabs of w
                         set t to tab i of w
-                        if (URL of t) starts with targetURL then
-                            set URL of t to targetURL
+                        if (URL of t) starts with targetBaseURL then
+                            set URL of t to targetOpenURL
                             set current tab of w to t
                             activate
                             set found to true
@@ -170,30 +174,43 @@ ASEOF
 )"
 
         if [ "$script_out" = "FOUND" ]; then
-            mark_frontend_opened "$pid" "$url"
+            mark_frontend_opened "$pid" "$base_url"
             return 0
         fi
 
-        # 权限受限或找不到现有标签时，若当前后端会话已打开过前端，则不再重复 open
-        if [ "$already_marked_recent" -eq 1 ]; then
+        # 仅在“确实没找到现有标签”且极短时间内重复点击时，跳过重复 open
+        if [ "$script_out" = "NOT_FOUND" ] && [ "$already_marked_recent" -eq 1 ]; then
             gray "前端页面已打开（当前会话），跳过重复打开。"
             return 0
         fi
 
-        open "$url" >/dev/null 2>&1 || true
-        mark_frontend_opened "$pid" "$url"
+        open "$open_url" >/dev/null 2>&1 || true
+        mark_frontend_opened "$pid" "$base_url"
     else
         # Linux
-        xdg-open "$url" 2>/dev/null || open "$url" 2>/dev/null || true
-        mark_frontend_opened "$pid" "$url"
+        xdg-open "$open_url" 2>/dev/null || open "$open_url" 2>/dev/null || true
+        mark_frontend_opened "$pid" "$base_url"
     fi
 }
 
-# ── 如果后端已在运行，只激活/打开浏览器，不重启 ──
+# ── 如果后端已在运行：先重启，确保加载最新代码 ──
 if backend_running; then
-    gray "后端已在运行，激活前端页面..."
-    open_frontend
-    exit 0
+    old_pid="$(backend_pid)"
+    gray "检测到后端正在运行（PID: ${old_pid:-unknown}），正在重启以加载最新代码..."
+    if [ -n "$old_pid" ]; then
+        kill "$old_pid" >/dev/null 2>&1 || true
+        for _ in $(seq 1 20); do
+            sleep 0.2
+            if ! backend_running; then
+                break
+            fi
+        done
+        # 兜底强制结束
+        if backend_running; then
+            kill -9 "$old_pid" >/dev/null 2>&1 || true
+            sleep 0.3
+        fi
+    fi
 fi
 
 # ── 检查 Python ──
