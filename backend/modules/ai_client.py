@@ -92,16 +92,29 @@ async def chat(
     max_tokens: int = 8000,
     provider: str = None,
     model_name: str = None,
+    bypass_cache: bool = False,
 ) -> str:
     """
     带语义缓存的 chat 包装层。
-    调用方无需改造，仍然调用 chat(...)。
+    - 默认开启缓存。
+    - 对于“重新生成/重试希望得到不同结果”的场景，可传 bypass_cache=True。
     """
+    if bypass_cache:
+        return await _chat_uncached(
+            api_key=api_key,
+            system=system,
+            user=user,
+            max_tokens=max_tokens,
+            provider=provider,
+            model_name=model_name,
+        )
+
+    api_key_hash = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
     key_source = "||".join([
         str(provider or ""),
         str(model_name or ""),
         str(max_tokens),
-        hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:12],
+        api_key_hash,
         system or "",
         user or "",
     ])
@@ -288,6 +301,7 @@ async def chat_structured(
     max_tokens: int = 8000,
     provider: str = None,
     model_name: str = None,
+    bypass_cache: bool = False,
 ) -> T:
     """
     结构化生成，返回 Pydantic 模型实例。
@@ -310,6 +324,7 @@ async def chat_structured(
             max_tokens=max_tokens,
             provider=provider,
             model_name=model_name,
+            bypass_cache=bypass_cache,
         )
         cleaned = clean_json(text)
         try:

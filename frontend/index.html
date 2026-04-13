@@ -5026,6 +5026,7 @@ function App() {
   const [showUploadScript, setShowUploadScript] = useState(false);
   const [showApiSettings, setShowApiSettings] = useState(false);
   const { toasts, show: toast } = useToast();
+  const pipelineEsRef = useRef(null);
 
   useEffect(() => { loadProjects(); }, []);
   useEffect(() => {
@@ -5155,8 +5156,16 @@ function App() {
 
   // SSE 实时更新阶段状态
   useEffect(() => {
-    if (!currentProjectMeta?.id) return;
-    const es = new EventSource(`${API}/api/projects/${currentProjectMeta.id}/pipeline-events`);
+    if (pipelineEsRef.current) {
+      try { pipelineEsRef.current.close(); } catch (_) {}
+      pipelineEsRef.current = null;
+    }
+
+    const projectId = currentProjectMeta?.id;
+    if (!projectId) return;
+
+    const es = new EventSource(`${API}/api/projects/${projectId}/pipeline-events`);
+    pipelineEsRef.current = es;
     es.onmessage = (e) => {
       try {
         const data = JSON.parse(e.data);
@@ -5175,8 +5184,17 @@ function App() {
     es.onerror = (err) => {
       console.error('SSE 连接错误:', err);
       es.close();
+      if (pipelineEsRef.current === es) {
+        pipelineEsRef.current = null;
+      }
     };
-    return () => es.close();
+
+    return () => {
+      try { es.close(); } catch (_) {}
+      if (pipelineEsRef.current === es) {
+        pipelineEsRef.current = null;
+      }
+    };
   }, [currentProjectMeta?.id]);
 
   const commonProps = {

@@ -501,6 +501,7 @@ async def plan_storyboard(
     global_base: str,
     provider: str = None,
     model_name: str = None,
+    bypass_cache: bool = False,
 ) -> dict:
     chapters = sorted((story or {}).get("chapters", []), key=lambda c: c.get("index", 0))
     if not chapters:
@@ -533,6 +534,7 @@ async def plan_storyboard(
             max_tokens=3000,
             provider=provider,
             model_name=model_name,
+            bypass_cache=bypass_cache,
         )
         plan = structured.model_dump()
     except Exception:
@@ -543,6 +545,7 @@ async def plan_storyboard(
             max_tokens=3000,
             provider=provider,
             model_name=model_name,
+            bypass_cache=bypass_cache,
         )
         plan = json.loads(clean_json(text))
 
@@ -562,7 +565,9 @@ async def generate_storyboard_from_plan(
     model_reference_hint: str,
     provider: str = None,
     model_name: str = None,
+    bypass_cache: bool = False,
     on_progress: Optional[Callable[[int, int, str], Awaitable[Any] | Any]] = None,
+    on_partial: Optional[Callable[[dict], Awaitable[Any] | Any]] = None,
 ) -> dict:
     chapters = sorted((story or {}).get("chapters", []), key=lambda c: c.get("index", 0))
     normalized_plan = _normalize_plan(plan, chapters)
@@ -625,6 +630,7 @@ async def generate_storyboard_from_plan(
                 max_tokens=6000,
                 provider=provider,
                 model_name=model_name,
+                bypass_cache=bypass_cache,
             )
             result = json.loads(clean_json(text))
             frames = result.get("frames", []) if isinstance(result, dict) else []
@@ -641,6 +647,19 @@ async def generate_storyboard_from_plan(
             frame["chapter"] = chapter.get("title", f"第{chapter.get('index', idx + 1)}章")
             all_frames.append(frame)
             frame_seq += 1
+
+        if on_partial:
+            partial_storyboard = {
+                "total_frames": len(all_frames),
+                "frames": list(all_frames),
+                "global_base": global_base,
+                "template_name": template_name,
+                "generated_chapter_count": idx + 1,
+                "plan": normalized_plan,
+            }
+            maybe = on_partial(partial_storyboard)
+            if isawaitable(maybe):
+                await maybe
 
     return {
         "total_frames": len(all_frames),

@@ -138,5 +138,13 @@ async def regenerate_single_prompt(assets: dict, asset_type: str, asset_id: str,
 只输出提示词文本，不要JSON。"""
 
     # 修复点：彻底删除了重复的关键字参数
-    result = await chat(api_key, "你是专业AI绘图提示词工程师，只输出提示词文本。", prompt_text, max_tokens=500, provider=provider, model_name=model_name)
+    result = await chat(
+        api_key,
+        "你是专业AI绘图提示词工程师，只输出提示词文本。",
+        prompt_text,
+        max_tokens=500,
+        provider=provider,
+        model_name=model_name,
+        bypass_cache=True,
+    )
     return result + style_suffix if image_style and style_suffix not in result else result

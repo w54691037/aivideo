@@ -34,7 +34,7 @@ from modules.storyboard import (
 from modules.style_manager import get_image_style, get_video_style, DEFAULT_STYLE
 from modules.video_model_adapter import (
     DEFAULT_VIDEO_MODEL, DEFAULT_OUTPUT_ASPECT,
-    VIDEO_MODEL_PROFILES,
+    VIDEO_MODEL_PROFILES, OUTPUT_ASPECT_PROFILES,
     normalize_video_model, normalize_output_aspect,
     get_output_aspect_desc, get_output_aspect_image_size,
     get_v2_reference_hint, get_storyboard_ref_rules,
@@ -790,7 +790,8 @@ async def story_regen_chapter(req: RegenChapterRequest):
 
     text = await chat(mc["api_key"], "你是专业漫画编剧。输出必须是合法JSON。",
                       prompt, max_tokens=6000,
-                      provider=mc["provider"], model_name=mc["model_name"])
+                      provider=mc["provider"], model_name=mc["model_name"],
+                      bypass_cache=True)
     new_ch = json.loads(clean_json(text))
     if "chapters" in new_ch:
         new_ch = new_ch["chapters"][0]
@@ -874,6 +875,7 @@ async def adapt_chapter(req: AdaptChapterRequest):
         "你是专业影视剧本改编师，擅长将小说改写为标准影视剧本格式。",
         prompt, max_tokens=4000,
         provider=mc["provider"], model_name=mc["model_name"],
+        bypass_cache=True,
     )
     cleaned = _sanitize_adapted(adapted)
     ch["original_content"] = original
@@ -1379,6 +1381,12 @@ async def generate_video_from_frame(req: GenerateVideoRequest):
             400,
             f"Seedance 2.0 缺少角色锁定图：{'、'.join(refs['missing_chars'])}",
         )
+    # Wan 2.2 需要至少一张参考图作为首帧（角色或场景）
+    if video_model == "wan2.2" and not ref_images:
+        msg = "Wan 2.2 缺少首帧参考图：请在素材页至少锁定一个角色图或提供场景主图。"
+        if refs["missing_chars"]:
+            msg += f" 当前缺少角色锁定图：{'、'.join(refs['missing_chars'])}"
+        raise HTTPException(400, msg)
 
     async def _on_record_save(record: dict):
         videos = get_video_results(req.project_id)
@@ -1714,6 +1722,7 @@ async def storyboard_plan(req: StoryboardRequest):
             api_key=mc["api_key"],
             global_base=ctx["global_base"],
             provider=mc["provider"], model_name=mc["model_name"],
+            bypass_cache=True,
         )
     except Exception as e:
         await publish_pipeline_event(req.project_id, "storyboard", "failed", f"分镜规划失败: {e}")
@@ -1774,6 +1783,15 @@ async def storyboard_generate_from_plan(req: StoryboardGenerateFromPlanRequest):
             async def _on_progress(progress: int, total: int, message: str):
                 task.update(progress=progress, message=message)
 
+            async def _on_partial(partial_storyboard: dict):
+                # 断点可恢复：每章完成后保存一次中间分镜结果
+                partial = {
+                    **partial_storyboard,
+                    "video_model": ctx["video_model"],
+                    "output_aspect": ctx["output_aspect"],
+                }
+                save_storyboard(req.project_id, partial)
+
             result = await generate_storyboard_from_plan_v2(
                 plan=plan,
                 story=ctx["story"],
@@ -1787,7 +1805,9 @@ async def storyboard_generate_from_plan(req: StoryboardGenerateFromPlanRequest):
                 model_reference_hint=ctx["model_reference_hint"],
                 provider=mc["provider"],
                 model_name=mc["model_name"],
+                bypass_cache=True,
                 on_progress=_on_progress,
+                on_partial=_on_partial,
             )
             storyboard = {
                 **result,
@@ -1851,6 +1871,7 @@ async def storyboard_generate(req: StoryboardRequest):
                 chapters_summary=chapters_summary,
             ),
             max_tokens=3000, provider=mc["provider"], model_name=mc["model_name"],
+            bypass_cache=True,
         )
         plan = json.loads(clean_json(plan_text))
     except Exception as e:
@@ -1900,6 +1921,7 @@ async def storyboard_generate(req: StoryboardRequest):
             text = await chat(
                 mc["api_key"], system, prompt, max_tokens=6000,
                 provider=mc["provider"], model_name=mc["model_name"],
+                bypass_cache=True,
             )
             result = json.loads(clean_json(text))
             frames = result.get("frames", [])
@@ -1995,6 +2017,7 @@ async def regen_frame_v2(req: RegenFrameV2Request):
     new_prompt = await chat(
         mc["api_key"], system, prompt, max_tokens=1000,
         provider=mc["provider"], model_name=mc["model_name"],
+        bypass_cache=True,
     )
     frame["video_prompt"] = new_prompt.strip()
     for i, f in enumerate(storyboard["frames"]):
@@ -2061,6 +2084,36 @@ async def get_models():
 async def get_video_models():
     return {"default_model": DEFAULT_VIDEO_MODEL,
             "models": list(VIDEO_MODEL_PROFILES.values())}
+
+
+@app.get("/api/config/all")
+async def get_all_config():
+    """
+    统一配置出口：前端可据此动态渲染可选提供商/视频模型/画幅，避免硬编码。
+    """
+    from modules.ai_client import PROVIDERS
+
+    providers = {}
+    for key, cfg in PROVIDERS.items():
+        providers[key] = {
+            "key": key,
+            "label": cfg.get("label", key),
+            "base_url": cfg.get("base_url"),
+            "models": cfg.get("models", []),
+            "default_model": cfg.get("default_model", ""),
+            "max_tokens_limit": cfg.get("max_tokens_limit"),
+            "key_placeholder": cfg.get("key_placeholder", ""),
+        }
+
+    return {
+        "providers": providers,
+        "video_models": VIDEO_MODEL_PROFILES,
+        "output_aspects": list(OUTPUT_ASPECT_PROFILES.values()),
+        "defaults": {
+            "video_model": DEFAULT_VIDEO_MODEL,
+            "output_aspect": DEFAULT_OUTPUT_ASPECT,
+        },
+    }
 
 
 class ModelConfigRequest(BaseModel):
@@ -2163,7 +2216,7 @@ async def update_style(req: StyleUpdateRequest):
 
 @app.get("/api/style/{project_id}")
 async def get_style(project_id: str):
-    settings = get_settings(req.project_id) if False else get_settings(project_id)
+    settings = get_settings(project_id)
     return {"style": settings.get("style", dict(DEFAULT_STYLE))}
 
 
