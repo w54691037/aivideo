@@ -1909,6 +1909,156 @@ function getImageSlotUrl(images, category, itemId, slot = 'main') {
   return '';
 }
 
+function getEntityAssets(assets, category, itemId) {
+  const list = assets?.[category] || [];
+  return list.find(x => x?.id === itemId) || null;
+}
+
+function getApprovedAssets(assets, category, itemId) {
+  const entity = getEntityAssets(assets, category, itemId);
+  return entity?.approved_assets || [];
+}
+
+function getAssetGroup(assets, groupId) {
+  return (assets?.asset_groups || []).find(g => g?.group_id === groupId) || null;
+}
+
+function basenameFromUrl(url) {
+  const raw = String(url || '');
+  if (!raw) return '';
+  try {
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      const u = new URL(raw);
+      const parts = (u.pathname || '').split('/').filter(Boolean);
+      return parts[parts.length - 1] || '';
+    }
+    const clean = raw.split('?')[0].split('#')[0];
+    const parts = clean.split('/').filter(Boolean);
+    return parts[parts.length - 1] || '';
+  } catch (_) {
+    const clean = raw.split('?')[0].split('#')[0];
+    const parts = clean.split('/').filter(Boolean);
+    return parts[parts.length - 1] || '';
+  }
+}
+
+function formatApprovedAssetLabel(item) {
+  if (!item) return '';
+  const typeLabelMap = {
+    T: '三视图',
+    S: '设定页',
+    F: '正面',
+    Si: '侧面',
+    B: '背面',
+    M: '场景主图',
+    O: '装扮',
+    R: '参考图',
+    G: '拼合图',
+  };
+  const type = item.type || '';
+  const main = item.asset_id || item.filename || '';
+  const typeText = typeLabelMap[type] || type || '素材';
+  const outfit = item.outfit_label ? ` · ${item.outfit_label}` : '';
+  return `${main}（${typeText}${outfit}）`;
+}
+
+function resolveLockReference({ images, assets, category, itemId, lockValue }) {
+  const value = String(lockValue || '').trim();
+  if (!value) return null;
+  const slotLabelMap = { main: '主参考', front: '正面', side: '侧面', back: '背面' };
+
+  // 旧锁：slot
+  if (['main', 'front', 'side', 'back'].includes(value)) {
+    const url = category === 'scenes'
+      ? (value === 'main' ? getImageSlotUrl(images, 'scenes', itemId, 'main') : '')
+      : getImageSlotUrl(images, 'characters', itemId, value);
+    if (!url) return null;
+    const filename = basenameFromUrl(url) || `${itemId}_${value}.png`;
+    return {
+      kind: category === 'characters' ? 'character' : 'scene',
+      id: itemId,
+      slot: value,
+      url,
+      resolvedUrl: String(url).startsWith('http') ? url : `${API}${url}`,
+      filename,
+      label: slotLabelMap[value] || value,
+    };
+  }
+
+  // 新锁：asset_id
+  const approved = getApprovedAssets(assets, category, itemId);
+  let hit = approved.find(a => a?.asset_id === value);
+  if (!hit) {
+    // 兜底：同分类全局搜索，兼容数据尚未按实体回填的情况
+    const entities = assets?.[category] || [];
+    for (const e of entities) {
+      const m = (e?.approved_assets || []).find(a => a?.asset_id === value);
+      if (m) {
+        hit = m;
+        break;
+      }
+    }
+  }
+  if (hit?.url) {
+    const filename = hit.filename || basenameFromUrl(hit.url) || `${value}.png`;
+    return {
+      kind: category === 'characters' ? 'character' : 'scene',
+      id: itemId,
+      slot: hit.type || '',
+      url: hit.url,
+      resolvedUrl: String(hit.url).startsWith('http') ? hit.url : `${API}${hit.url}`,
+      filename,
+      label: hit.asset_id || value,
+      asset_id: hit.asset_id || value,
+    };
+  }
+
+  // 新锁：group_id
+  if (value.startsWith('group_')) {
+    const group = getAssetGroup(assets, value);
+    if (group?.composed_url) {
+      const filename = basenameFromUrl(group.composed_url) || `${value}.png`;
+      return {
+        kind: 'group',
+        id: value,
+        slot: 'group',
+        url: group.composed_url,
+        resolvedUrl: String(group.composed_url).startsWith('http') ? group.composed_url : `${API}${group.composed_url}`,
+        filename,
+        label: group.label || value,
+        group_id: value,
+      };
+    }
+  }
+
+  return null;
+}
+
+function getLockDisplayText({ assets, category, itemId, lockValue }) {
+  const value = String(lockValue || '').trim();
+  if (!value) return '未锁定';
+  const map = { front: '正面', side: '侧面', back: '背面', main: '主参考' };
+  if (map[value]) return map[value];
+  if (value.startsWith('group_')) {
+    const group = getAssetGroup(assets, value);
+    return group ? `资产组：${group.label || value}` : value;
+  }
+  const approved = getApprovedAssets(assets, category, itemId);
+  const hit = approved.find(a => a?.asset_id === value);
+  return hit ? formatApprovedAssetLabel(hit) : value;
+}
+
+function isSlotLocked({ images, assets, category, itemId, slot, lockValue }) {
+  const value = String(lockValue || '').trim();
+  if (!value) return false;
+  if (value === slot) return true;
+  const slotUrl = getImageSlotUrl(images, category, itemId, slot);
+  if (!slotUrl) return false;
+  const ref = resolveLockReference({ images, assets, category, itemId, lockValue: value });
+  if (!ref?.url) return false;
+  return String(ref.url) === String(slotUrl);
+}
+
 function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
   const aspect = normalizeOutputAspect(outputAspect);
   const canvasHint = aspect === '9:16'
@@ -3157,12 +3307,14 @@ function SceneImgSlot({ sceneId, sceneName, imgUrl, onUpload, isLocked=false, on
 function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSettings }) {
   const [loading, setLoading] = useState(false);
   const [assets, setAssets] = useState(project?.assets || null);
+  const [assetLibrary, setAssetLibrary] = useState(null);
   const [regenLoading, setRegenLoading] = useState({});
   const [activeViews, setActiveViews] = useState({});
   const [filterText, setFilterText] = useState('');
   const [tab, setTab] = useState('characters');
   const [images, setImages] = useState({ characters: {}, scenes: {} });
   const [imageLocks, setImageLocks] = useState(project?.image_locks || { characters: {}, scenes: {} });
+  const [lockPickers, setLockPickers] = useState({});
   const [genLoading, setGenLoading] = useState({});
   const [sheetPromptExpanded, setSheetPromptExpanded] = useState({});
   const [outputAspect, setOutputAspect] = useState(
@@ -3173,10 +3325,15 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   useEffect(() => {
     if (project?.assets) setAssets(project.assets);
     setImageLocks(project?.image_locks || { characters: {}, scenes: {} });
+    setAssetLibrary(project?.assets || null);
+    setLockPickers({});
     setOutputAspect(
       normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
     );
-    if (project) loadImages();
+    if (project) {
+      loadImages();
+      loadAssetLibrary();
+    }
   }, [project]);
 
   async function loadImages() {
@@ -3186,6 +3343,20 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     } catch(e) {}
   }
 
+  async function loadAssetLibrary() {
+    if (!project?.id) return;
+    try {
+      const res = await fetch(`${API}/api/assets/library/${project.id}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setAssetLibrary({
+        characters: data.characters || [],
+        scenes: data.scenes || [],
+        asset_groups: data.asset_groups || [],
+      });
+    } catch (_) {}
+  }
+
   async function uploadImage(category, itemId, view, file) {
     const formData = new FormData();
     formData.append('file', file);
@@ -3193,16 +3364,17 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     try {
       await fetch(url, { method: 'POST', body: formData });
       await loadImages();
+      await loadAssetLibrary();
       toast('图片上传成功', 'success');
     } catch(e) {
       toast('上传失败', 'error');
     }
   }
 
-  async function lockReferenceImage(category, itemId, slot) {
+  async function lockReferenceImage(category, itemId, { slot = '', assetId = '', groupId = '' } = {}) {
     if (!project?.id) return;
-    const hasImage = !!getImageSlotUrl(images, category, itemId, slot);
-    if (!hasImage) {
+    const hasImage = slot ? !!getImageSlotUrl(images, category, itemId, slot) : true;
+    if (slot && !hasImage) {
       toast('该槽位暂无图片，无法锁定', 'error');
       return;
     }
@@ -3214,7 +3386,9 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
           project_id: project.id,
           category,
           item_id: itemId,
-          slot
+          slot,
+          asset_id: assetId,
+          group_id: groupId,
         })
       });
       let data = {};
@@ -3229,7 +3403,9 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
         throw new Error(data.detail || '锁定失败');
       }
       setImageLocks(data.image_locks || { characters: {}, scenes: {} });
-      toast('已锁定为分镜引用图', 'success');
+      await loadAssetLibrary();
+      if (!slot && !assetId && !groupId) toast('已取消锁定', 'success');
+      else toast('已锁定为分镜引用图', 'success');
       onUpdated && onUpdated();
     } catch (e) {
       toast('锁定失败：' + e.message, 'error');
@@ -3300,6 +3476,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       setAssets(data);
+      await loadAssetLibrary();
       toast('素材提取完成！', 'success');
     } catch(e) {
       toast('提取失败：' + e.message, 'error');
@@ -3329,6 +3506,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
         }
         return next;
       });
+      await loadAssetLibrary();
       toast('提示词已重新生成', 'success');
     } catch(e) {
       toast('重新生成失败', 'error');
@@ -3358,6 +3536,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
         throw new Error(err.detail || '生图失败');
       }
       await loadImages();
+      await loadAssetLibrary();
       toast('生图成功！', 'success');
     } catch(e) {
       toast('生图失败：' + e.message, 'error');
@@ -3387,6 +3566,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       }
       const data = await res.json();
       await loadImages();
+      await loadAssetLibrary();
       const results = data.results || {};
       const failed = Object.entries(results).filter(([_k, v]) => !v.ok).map(([k, _v]) => k);
       if (failed.length === 0) toast('三视图全部生成成功！', 'success');
@@ -3416,6 +3596,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || '生图失败');
       await loadImages();
+      await loadAssetLibrary();
       toast('设定页已生成并写入主参考图', 'success');
     } catch (e) {
       toast('设定页生成失败：' + e.message, 'error');
@@ -3440,6 +3621,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       });
       if (!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || '生图失败');
       await loadImages();
+      await loadAssetLibrary();
       toast('场景图生成成功！', 'success');
     } catch(e) {
       toast('生图失败：' + e.message, 'error');
@@ -3451,6 +3633,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   const scenes = assets?.scenes || [];
   const charPrompts = assets?.prompts?.characters || [];
   const scenePrompts = assets?.prompts?.scenes || [];
+  const lockAssets = assetLibrary || assets || { characters: [], scenes: [], asset_groups: [] };
   const aspectMeta = getAspectMeta(outputAspect);
   const filteredChars = chars.filter(c => c.name.includes(filterText) || (c.appearance||'').includes(filterText));
   const filteredScenes = scenes.filter(s => s.name.includes(filterText) || (s.description||'').includes(filterText));
@@ -3571,6 +3754,13 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                   const VIEW_LABELS = { front: '正面', side: '侧面', back: '背面' };
                   const charNameSafe = char.name.replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
                   const sheetPrompt = buildCharacterSheetPrompt(char, cp, outputAspect);
+                  const charApprovedAssets = getApprovedAssets(lockAssets, 'characters', char.id);
+                  const composableGroups = (lockAssets?.asset_groups || []).filter(g => g?.composed_url);
+                  const charLockPickerKey = `characters:${char.id}`;
+                  const charCurrentLock = imageLocks?.characters?.[char.id] || '';
+                  const charPickerValue = lockPickers[charLockPickerKey] ?? (
+                    (charCurrentLock && !['front', 'side', 'back', 'main'].includes(charCurrentLock)) ? charCurrentLock : ''
+                  );
 
                   return (
                     <div className="asset-card" key={char.id}>
@@ -3697,8 +3887,15 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                                   viewLabel={VIEW_LABELS[v]}
                                   imgUrl={imgUrl}
                                   onUpload={() => pickAndUpload('characters', char.id, v)}
-                                  isLocked={imageLocks?.characters?.[char.id] === v}
-                                  onLock={() => lockReferenceImage('characters', char.id, v)}
+                                  isLocked={isSlotLocked({
+                                    images,
+                                    assets: lockAssets,
+                                    category: 'characters',
+                                    itemId: char.id,
+                                    slot: v,
+                                    lockValue: imageLocks?.characters?.[char.id],
+                                  })}
+                                  onLock={() => lockReferenceImage('characters', char.id, { slot: v })}
                                   outputAspect={outputAspect}
                                 />
                               );
@@ -3712,16 +3909,75 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                               imgUrl={getImageSlotUrl(images, 'characters', char.id, 'main')}
                               onUpload={() => pickAndUpload('characters', char.id, 'main')}
                               isMain={true}
-                              isLocked={imageLocks?.characters?.[char.id] === 'main'}
-                              onLock={() => lockReferenceImage('characters', char.id, 'main')}
+                              isLocked={isSlotLocked({
+                                images,
+                                assets: lockAssets,
+                                category: 'characters',
+                                itemId: char.id,
+                                slot: 'main',
+                                lockValue: imageLocks?.characters?.[char.id],
+                              })}
+                              onLock={() => lockReferenceImage('characters', char.id, { slot: 'main' })}
                               outputAspect={outputAspect}
                             />
                             <div style={{fontSize:'11px', color:'var(--muted)', textAlign:'center', marginTop:'2px'}}>
-                              当前锁定：{(() => {
-                                const slot = imageLocks?.characters?.[char.id];
-                                const map = { front:'正面', side:'侧面', back:'背面', main:'主参考' };
-                                return slot ? map[slot] || slot : '未锁定';
-                              })()}
+                              当前锁定：{getLockDisplayText({
+                                assets: lockAssets,
+                                category: 'characters',
+                                itemId: char.id,
+                                lockValue: imageLocks?.characters?.[char.id],
+                              })}
+                            </div>
+                            <div style={{marginTop:'8px', borderTop:'1px dashed var(--border)', paddingTop:'8px'}}>
+                              <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'4px'}}>从资产库锁定（推荐）</div>
+                              <div style={{display:'flex', gap:'6px', alignItems:'center'}}>
+                                <select
+                                  value={charPickerValue}
+                                  onChange={e => setLockPickers(prev => ({ ...prev, [charLockPickerKey]: e.target.value }))}
+                                  style={{
+                                    flex:1,
+                                    minWidth:'0',
+                                    background:'var(--paper2)',
+                                    border:'1px solid var(--border)',
+                                    color:'var(--ink)',
+                                    borderRadius:'6px',
+                                    padding:'6px 8px',
+                                    fontSize:'11px'
+                                  }}
+                                >
+                                  <option value="">选择已批准素材</option>
+                                  {charApprovedAssets.map(item => (
+                                    <option key={item.asset_id} value={item.asset_id}>
+                                      {formatApprovedAssetLabel(item)}
+                                    </option>
+                                  ))}
+                                  {composableGroups.map(group => (
+                                    <option key={group.group_id} value={group.group_id}>
+                                      {`资产组：${group.label || group.group_id}`}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  className="btn btn-ghost btn-sm"
+                                  disabled={!charPickerValue}
+                                  onClick={() => lockReferenceImage(
+                                    'characters',
+                                    char.id,
+                                    charPickerValue.startsWith('group_')
+                                      ? { groupId: charPickerValue }
+                                      : { assetId: charPickerValue }
+                                  )}
+                                >
+                                  🔒锁定
+                                </button>
+                                <button
+                                  className="btn btn-ghost btn-sm"
+                                  disabled={!charCurrentLock}
+                                  onClick={() => lockReferenceImage('characters', char.id, {})}
+                                >
+                                  取消
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -3740,6 +3996,13 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                   const sp = scenePrompts.find(p => p.scene_id === scene.id);
                   const imgUrl = getImageSlotUrl(images, 'scenes', scene.id, 'main');
                   const sceneNameSafe = scene.name.replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
+                  const sceneApprovedAssets = getApprovedAssets(lockAssets, 'scenes', scene.id);
+                  const composableGroups = (lockAssets?.asset_groups || []).filter(g => g?.composed_url);
+                  const sceneLockPickerKey = `scenes:${scene.id}`;
+                  const sceneCurrentLock = imageLocks?.scenes?.[scene.id] || '';
+                  const scenePickerValue = lockPickers[sceneLockPickerKey] ?? (
+                    (sceneCurrentLock && sceneCurrentLock !== 'main') ? sceneCurrentLock : ''
+                  );
 
                   return (
                     <div className="asset-card" key={scene.id}>
@@ -3790,12 +4053,75 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                           sceneName={sceneNameSafe}
                           imgUrl={imgUrl}
                           onUpload={() => pickAndUpload('scenes', scene.id, null)}
-                          isLocked={imageLocks?.scenes?.[scene.id] === 'main'}
-                          onLock={() => lockReferenceImage('scenes', scene.id, 'main')}
+                          isLocked={isSlotLocked({
+                            images,
+                            assets: lockAssets,
+                            category: 'scenes',
+                            itemId: scene.id,
+                            slot: 'main',
+                            lockValue: imageLocks?.scenes?.[scene.id],
+                          })}
+                          onLock={() => lockReferenceImage('scenes', scene.id, { slot: 'main' })}
                           outputAspect={outputAspect}
                         />
                         <div style={{fontSize:'11px', color:'var(--muted)', marginTop:'4px'}}>
-                          当前锁定：{imageLocks?.scenes?.[scene.id] === 'main' ? '主参考' : '未锁定'}
+                          当前锁定：{getLockDisplayText({
+                            assets: lockAssets,
+                            category: 'scenes',
+                            itemId: scene.id,
+                            lockValue: imageLocks?.scenes?.[scene.id],
+                          })}
+                        </div>
+                        <div style={{marginTop:'8px', borderTop:'1px dashed var(--border)', paddingTop:'8px'}}>
+                          <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'4px'}}>从资产库锁定（推荐）</div>
+                          <div style={{display:'flex', gap:'6px', alignItems:'center'}}>
+                            <select
+                              value={scenePickerValue}
+                              onChange={e => setLockPickers(prev => ({ ...prev, [sceneLockPickerKey]: e.target.value }))}
+                              style={{
+                                flex:1,
+                                minWidth:'0',
+                                background:'var(--paper2)',
+                                border:'1px solid var(--border)',
+                                color:'var(--ink)',
+                                borderRadius:'6px',
+                                padding:'6px 8px',
+                                fontSize:'11px'
+                              }}
+                            >
+                              <option value="">选择已批准素材</option>
+                              {sceneApprovedAssets.map(item => (
+                                <option key={item.asset_id} value={item.asset_id}>
+                                  {formatApprovedAssetLabel(item)}
+                                </option>
+                              ))}
+                              {composableGroups.map(group => (
+                                <option key={group.group_id} value={group.group_id}>
+                                  {`资产组：${group.label || group.group_id}`}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              disabled={!scenePickerValue}
+                              onClick={() => lockReferenceImage(
+                                'scenes',
+                                scene.id,
+                                scenePickerValue.startsWith('group_')
+                                  ? { groupId: scenePickerValue }
+                                  : { assetId: scenePickerValue }
+                              )}
+                            >
+                              🔒锁定
+                            </button>
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              disabled={!sceneCurrentLock}
+                              onClick={() => lockReferenceImage('scenes', scene.id, {})}
+                            >
+                              取消
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -3859,37 +4185,60 @@ function FrameCard({
   const chars = (assets?.characters || []).filter(c => charIds.includes(c.id));
   const scene = (assets?.scenes || []).find(s => s.id === frame.scene_id);
   const isLoading = regenLoading[frame.id];
-  const lockViewLabels = { main: '主参考', front: '正面', side: '侧面', back: '背面' };
 
   const charLockedImgs = [];
   const missingCharLocks = [];
 
   chars.forEach(char => {
-    const lockedSlot = imageLocks?.characters?.[char.id];
-    if (!lockedSlot) {
+    const lockedValue = imageLocks?.characters?.[char.id];
+    if (!lockedValue) {
       missingCharLocks.push(char.name);
       return;
     }
-    const url = getImageSlotUrl(images, 'characters', char.id, lockedSlot);
-    const label = lockViewLabels[lockedSlot] || lockedSlot;
-    if (!url) {
-      missingCharLocks.push(`${char.name}（已锁定${label}但无图片）`);
+    const ref = resolveLockReference({
+      images,
+      assets,
+      category: 'characters',
+      itemId: char.id,
+      lockValue: lockedValue,
+    });
+    if (!ref) {
+      const display = getLockDisplayText({
+        assets,
+        category: 'characters',
+        itemId: char.id,
+        lockValue: lockedValue,
+      });
+      missingCharLocks.push(`${char.name}（已锁定${display}但无图片）`);
       return;
     }
-    const cname = (char.name || '').replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
-    const filename = `${char.id}_${cname}_${label}.png`;
-    const resolvedUrl = String(url).startsWith('http') ? url : `${API}${url}`;
-    charLockedImgs.push({ kind: 'character', url, resolvedUrl, filename, label: `${char.name}·${label}` });
+    const label = ref.asset_id || ref.label || '';
+    charLockedImgs.push({
+      kind: ref.kind || 'character',
+      url: ref.url,
+      resolvedUrl: ref.resolvedUrl,
+      filename: ref.filename,
+      label: `${char.name}·${label}`,
+    });
   });
 
   let sceneLockedRef = null;
-  if (scene && imageLocks?.scenes?.[scene.id] === 'main') {
-    const url = getImageSlotUrl(images, 'scenes', scene.id, 'main');
-    if (url) {
-      const sname = (scene.name || '').replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
-      const filename = `${scene.id}_${sname}_场景.png`;
-      const resolvedUrl = String(url).startsWith('http') ? url : `${API}${url}`;
-      sceneLockedRef = { kind: 'scene', url, resolvedUrl, filename, label: `场景·${scene.name}` };
+  if (scene && imageLocks?.scenes?.[scene.id]) {
+    const sceneRef = resolveLockReference({
+      images,
+      assets,
+      category: 'scenes',
+      itemId: scene.id,
+      lockValue: imageLocks?.scenes?.[scene.id],
+    });
+    if (sceneRef) {
+      sceneLockedRef = {
+        kind: sceneRef.kind || 'scene',
+        url: sceneRef.url,
+        resolvedUrl: sceneRef.resolvedUrl,
+        filename: sceneRef.filename,
+        label: sceneRef.asset_id ? `场景·${sceneRef.asset_id}` : `场景·${scene.name}`,
+      };
     }
   }
 
@@ -4154,6 +4503,7 @@ function StoryboardPage({
   const [storyboard, setStoryboard] = useState(project?.storyboard || null);
   const [regenLoading, setRegenLoading] = useState({});
   const [images, setImages] = useState({ characters: {}, scenes: {} });
+  const [assetLibrary, setAssetLibrary] = useState(null);
   const [filterChapter, setFilterChapter] = useState('');
   const [videoModel, setVideoModel] = useState(project?.video_model || project?.storyboard?.video_model || 'seedance2.0');
   const [outputAspect, setOutputAspect] = useState(
@@ -4196,6 +4546,7 @@ function StoryboardPage({
     );
     if (project) {
       loadImages();
+      loadAssetLibrary();
       loadVideoResults();  // 唯一数据源：始终从接口拉取
     }
     setPlanStep('idle');
@@ -4259,6 +4610,20 @@ function StoryboardPage({
       const res = await fetch(`${API}/api/images/${project.id}`);
       setImages(await res.json());
     } catch(e) {}
+  }
+
+  async function loadAssetLibrary() {
+    if (!project?.id) return;
+    try {
+      const res = await fetch(`${API}/api/assets/library/${project.id}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setAssetLibrary({
+        characters: data.characters || [],
+        scenes: data.scenes || [],
+        asset_groups: data.asset_groups || [],
+      });
+    } catch (_) {}
   }
 
   // 修复问题6：loadVideoResults 是 videoResults 的唯一更新入口
@@ -4887,7 +5252,7 @@ function StoryboardPage({
                       key={frame.id}
                       frame={frame}
                       images={images}
-                      assets={project?.assets}
+                      assets={{ ...(project?.assets || {}), ...(assetLibrary || {}) }}
                       imageLocks={imageLocks}
                       onRegen={regenFrame}
                       regenLoading={regenLoading}

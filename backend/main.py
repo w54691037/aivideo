@@ -7,16 +7,18 @@
   4. 视频生成：submit 立即返回，/api/videos/poll/{task_id} 轮询
 """
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional
-import re, os, json, asyncio, base64, mimetypes, uuid, logging
+import re, os, json, asyncio, base64, mimetypes, uuid, logging, math
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
+from io import BytesIO
+from PIL import Image, ImageOps
 
 # ── 模块导入 ──
 from modules.story import (
@@ -235,8 +237,7 @@ def _pick_scene_main_url(images: dict, scene_id: str) -> str:
 
 
 def _build_frame_refs(project_id: str, frame: dict) -> dict:
-    data = get_project_data(project_id) or {}
-    assets = data.get("assets") or {}
+    assets = _load_assets_library(project_id, persist=False)
     images = list_project_images(project_id)
     settings = get_settings(project_id)
     locks = settings.get("image_locks") or {}
@@ -248,23 +249,25 @@ def _build_frame_refs(project_id: str, frame: dict) -> dict:
 
     char_refs, missing_chars = [], []
     for cid in frame.get("characters_involved") or []:
-        slot = (char_locks.get(cid) or "").strip()
+        lock_value = (char_locks.get(cid) or "").strip()
         cobj = char_by_id.get(cid) or {}
         cname = cobj.get("name") or cid
-        if not slot:
+        if not lock_value:
             missing_chars.append(cname)
             continue
-        url = _get_image_slot_url(images, "characters", cid, slot)
-        label = lock_view_labels.get(slot, slot)
-        if not url:
+        ref = _lock_value_to_ref(project_id, assets, images, "characters", cid, lock_value)
+        if not ref:
+            label = lock_view_labels.get(lock_value, lock_value)
             missing_chars.append(f"{cname}（已锁定{label}但无图片）")
             continue
-        cname_safe = _safe_asset_name(cname, cid)
+        label = ref.get("asset_id") or lock_view_labels.get(ref.get("slot", ""), ref.get("label", "参考"))
         char_refs.append({
-            "kind": "character", "id": cid, "slot": slot,
-            "url": url,
-            "resolvedUrl": url if url.startswith("http") else f"http://localhost:8000{url}",
-            "filename": f"{cid}_{cname_safe}_{label}.png",
+            "kind": ref.get("kind", "character"),
+            "id": cid,
+            "slot": ref.get("slot", ""),
+            "url": ref.get("url", ""),
+            "resolvedUrl": ref.get("resolvedUrl", ""),
+            "filename": ref.get("filename") or f"{cid}.png",
             "label": f"{cname}·{label}",
         })
 
@@ -273,15 +276,17 @@ def _build_frame_refs(project_id: str, frame: dict) -> dict:
     scene_name = scene_obj.get("name") or scene_id
 
     scene_locked = None
-    if scene_id and scene_locks.get(scene_id) == "main":
-        surl = _pick_scene_main_url(images, scene_id)
-        if surl:
-            sname_safe = _safe_asset_name(scene_name, scene_id)
+    scene_lock_value = (scene_locks.get(scene_id) or "").strip() if scene_id else ""
+    if scene_id and scene_lock_value:
+        resolved_scene = _lock_value_to_ref(project_id, assets, images, "scenes", scene_id, scene_lock_value)
+        if resolved_scene:
             scene_locked = {
-                "kind": "scene", "id": scene_id, "slot": "main",
-                "url": surl,
-                "resolvedUrl": surl if surl.startswith("http") else f"http://localhost:8000{surl}",
-                "filename": f"{scene_id}_{sname_safe}_场景.png",
+                "kind": resolved_scene.get("kind", "scene"),
+                "id": scene_id,
+                "slot": resolved_scene.get("slot", "main"),
+                "url": resolved_scene.get("url", ""),
+                "resolvedUrl": resolved_scene.get("resolvedUrl", ""),
+                "filename": resolved_scene.get("filename") or f"{scene_id}.png",
                 "label": f"场景·{scene_name}",
             }
 
@@ -328,6 +333,427 @@ def _get_frame_prompt_text(frame: dict) -> str:
     if isinstance(vp, dict):
         return vp.get("full_prompt") or json.dumps(vp, ensure_ascii=False)
     return ""
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _ensure_project_exists(project_id: str):
+    if not (PROJECTS_DIR / project_id).exists():
+        raise HTTPException(404, "项目不存在")
+
+
+def _entity_category(entity_id: str) -> str:
+    if entity_id.startswith("char_"):
+        return "characters"
+    if entity_id.startswith("scene_"):
+        return "scenes"
+    raise HTTPException(400, f"无法识别实体类型：{entity_id}")
+
+
+def _normalize_asset_type(asset_type: str) -> str:
+    t = (asset_type or "").strip()
+    mapping = {
+        "side": "Si",
+        "si": "Si",
+        "front": "F",
+        "back": "B",
+        "main": "M",
+    }
+    t = mapping.get(t.lower(), t)
+    allowed = {"T", "S", "F", "Si", "B", "M", "O", "R", "G"}
+    if t not in allowed:
+        raise HTTPException(400, f"不支持的 asset_type：{asset_type}")
+    return t
+
+
+def _asset_type_allowed_for_category(category: str, asset_type: str) -> bool:
+    if category == "characters":
+        return asset_type in {"T", "S", "F", "Si", "B", "O", "R", "G"}
+    return asset_type in {"M", "R", "G"}
+
+
+def _sanitize_outfit_label(label: str) -> str:
+    v = re.sub(r"[^\w\u4e00-\u9fa5\-]+", "_", (label or "").strip())
+    v = re.sub(r"_+", "_", v).strip("_")
+    return v
+
+
+def _legacy_slot_asset_type(category: str, slot: str) -> str:
+    s = (slot or "").strip().lower()
+    if category == "characters":
+        if s == "front":
+            return "F"
+        if s == "side":
+            return "Si"
+        if s == "back":
+            return "B"
+        if s == "main":
+            return "S"
+        return "R"
+    if s == "main":
+        return "M"
+    return "R"
+
+
+def _ensure_entity_library_fields(entity: dict, category: str) -> bool:
+    changed = False
+    if "approved_assets" not in entity or not isinstance(entity.get("approved_assets"), list):
+        entity["approved_assets"] = []
+        changed = True
+    if "generation_sessions" not in entity or not isinstance(entity.get("generation_sessions"), list):
+        entity["generation_sessions"] = []
+        changed = True
+    if category == "characters" and ("outfits" not in entity or not isinstance(entity.get("outfits"), list)):
+        entity["outfits"] = []
+        changed = True
+    return changed
+
+
+def _ensure_assets_library_shape(project_id: str, assets: dict) -> tuple[dict, bool]:
+    changed = False
+    if not isinstance(assets, dict):
+        assets = {}
+        changed = True
+    if "characters" not in assets or not isinstance(assets.get("characters"), list):
+        assets["characters"] = []
+        changed = True
+    if "scenes" not in assets or not isinstance(assets.get("scenes"), list):
+        assets["scenes"] = []
+        changed = True
+    if "asset_groups" not in assets or not isinstance(assets.get("asset_groups"), list):
+        assets["asset_groups"] = []
+        changed = True
+
+    for category in ("characters", "scenes"):
+        for entity in assets.get(category, []):
+            if isinstance(entity, dict):
+                if _ensure_entity_library_fields(entity, category):
+                    changed = True
+
+    # 兼容旧项目：把已有槽位图导入 approved_assets（仅首次导入）
+    images = list_project_images(project_id)
+    for category in ("characters", "scenes"):
+        for entity in assets.get(category, []):
+            if not isinstance(entity, dict):
+                continue
+            entity_id = entity.get("id", "")
+            if not entity_id:
+                continue
+            approved_assets = entity.get("approved_assets", [])
+            existing_urls = {a.get("url") for a in approved_assets if isinstance(a, dict)}
+            slots = (images.get(category, {}) or {}).get(entity_id, {})
+            if not isinstance(slots, dict):
+                continue
+            for slot, url in slots.items():
+                if slot == "views" or not isinstance(url, str) or not url:
+                    continue
+                if url in existing_urls:
+                    continue
+                parsed = Path(urlparse(url).path)
+                basename = parsed.name or ""
+                ext = (parsed.suffix or ".png").lower()
+                stem = parsed.stem
+                if not stem or stem in {"main", "front", "side", "back"}:
+                    asset_id = f"{entity_id}_LEG_{slot}"
+                    filename = f"{asset_id}{ext}"
+                else:
+                    asset_id = stem
+                    filename = basename
+                approved_assets.append({
+                    "asset_id": asset_id,
+                    "filename": filename,
+                    "url": url,
+                    "type": _legacy_slot_asset_type(category, slot),
+                    "outfit_label": "",
+                    "source": "legacy_import",
+                    "source_note": "自动导入旧版槽位素材",
+                    "generation_session_id": None,
+                    "approved_at": _now_iso(),
+                    "used_in_frames": [],
+                })
+                existing_urls.add(url)
+                changed = True
+    return assets, changed
+
+
+def _load_assets_library(project_id: str, persist: bool = True) -> dict:
+    _ensure_project_exists(project_id)
+    assets = get_assets(project_id) or {"characters": [], "scenes": []}
+    assets, changed = _ensure_assets_library_shape(project_id, assets)
+    if changed and persist:
+        save_assets(project_id, assets)
+    return assets
+
+
+def _find_entity_record(assets: dict, entity_id: str, create: bool = False) -> tuple[Optional[dict], str]:
+    category = _entity_category(entity_id)
+    entities = assets.setdefault(category, [])
+    for entity in entities:
+        if isinstance(entity, dict) and entity.get("id") == entity_id:
+            _ensure_entity_library_fields(entity, category)
+            return entity, category
+    if not create:
+        return None, category
+    entity = {
+        "id": entity_id,
+        "name": entity_id,
+        "approved_assets": [],
+        "generation_sessions": [],
+    }
+    if category == "characters":
+        entity["outfits"] = []
+    entities.append(entity)
+    return entity, category
+
+
+def generate_asset_filename(
+    project_id: str,
+    entity_id: str,
+    asset_type: str,
+    ext: str = ".png",
+    outfit_label: str = "",
+    assets: Optional[dict] = None,
+) -> str:
+    category = _entity_category(entity_id)
+    normalized_type = _normalize_asset_type(asset_type)
+    if not _asset_type_allowed_for_category(category, normalized_type):
+        raise HTTPException(400, f"{category} 不支持素材类型 {normalized_type}")
+    ext = (ext or ".png").strip().lower()
+    if not ext.startswith("."):
+        ext = f".{ext}"
+
+    if normalized_type == "O":
+        outfit = _sanitize_outfit_label(outfit_label)
+        if not outfit:
+            raise HTTPException(400, "装扮类型 O 需要 outfit_label")
+        prefix = f"{entity_id}_O_{outfit}_"
+    else:
+        prefix = f"{entity_id}_{normalized_type}_"
+
+    max_seq = 0
+    asset_dir = PROJECTS_DIR / project_id / category / entity_id
+    if asset_dir.exists():
+        for f in asset_dir.iterdir():
+            if not f.is_file():
+                continue
+            stem = f.stem
+            if not stem.startswith(prefix):
+                continue
+            tail = stem[len(prefix):]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+
+    library = assets if isinstance(assets, dict) else (get_assets(project_id) or {})
+    entity, _ = _find_entity_record(library, entity_id, create=False)
+    if entity:
+        for item in entity.get("approved_assets", []):
+            fn = Path(item.get("filename") or "").stem
+            if not fn.startswith(prefix):
+                continue
+            tail = fn[len(prefix):]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+
+    seq = f"{max_seq + 1:03d}"
+    return f"{prefix}{seq}{ext}"
+
+
+def _append_approved_asset(assets: dict, entity_id: str, asset_item: dict):
+    entity, category = _find_entity_record(assets, entity_id, create=True)
+    if not entity:
+        raise HTTPException(404, f"实体不存在：{entity_id}")
+    _ensure_entity_library_fields(entity, category)
+    approved_assets = entity["approved_assets"]
+    asset_id = asset_item.get("asset_id")
+    idx = next((i for i, a in enumerate(approved_assets) if a.get("asset_id") == asset_id), -1)
+    if idx >= 0:
+        approved_assets[idx] = asset_item
+    else:
+        approved_assets.insert(0, asset_item)
+
+
+def _append_generation_session(assets: dict, entity_id: str, session: dict):
+    entity, category = _find_entity_record(assets, entity_id, create=True)
+    if not entity:
+        raise HTTPException(404, f"实体不存在：{entity_id}")
+    _ensure_entity_library_fields(entity, category)
+    sessions = entity["generation_sessions"]
+    idx = next((i for i, s in enumerate(sessions) if s.get("session_id") == session.get("session_id")), -1)
+    if idx >= 0:
+        sessions[idx] = session
+    else:
+        sessions.insert(0, session)
+
+
+def _find_generation_result(assets: dict, entity_id: str, session_id: str, result_id: str):
+    entity, _ = _find_entity_record(assets, entity_id, create=False)
+    if not entity:
+        return None, None, None
+    sessions = entity.get("generation_sessions", [])
+    session = next((s for s in sessions if s.get("session_id") == session_id), None)
+    if not session:
+        return entity, None, None
+    result = next((r for r in session.get("results", []) if r.get("id") == result_id), None)
+    return entity, session, result
+
+
+def _iter_approved_assets(assets: dict):
+    for category in ("characters", "scenes"):
+        for entity in assets.get(category, []):
+            if not isinstance(entity, dict):
+                continue
+            entity_id = entity.get("id", "")
+            for item in entity.get("approved_assets", []):
+                if not isinstance(item, dict):
+                    continue
+                yield category, entity_id, entity, item
+
+
+def _find_approved_asset_by_id(assets: dict, asset_id: str, preferred_entity_id: str = ""):
+    if preferred_entity_id:
+        entity, category = _find_entity_record(assets, preferred_entity_id, create=False)
+        if entity:
+            hit = next((a for a in entity.get("approved_assets", []) if a.get("asset_id") == asset_id), None)
+            if hit:
+                return category, preferred_entity_id, entity, hit
+    for category, entity_id, entity, item in _iter_approved_assets(assets):
+        if item.get("asset_id") == asset_id:
+            return category, entity_id, entity, item
+    return None, None, None, None
+
+
+def _get_asset_group(assets: dict, group_id: str) -> Optional[dict]:
+    return next((g for g in assets.get("asset_groups", []) if g.get("group_id") == group_id), None)
+
+
+def _resolve_local_image_path(url: str) -> Path:
+    u = (url or "").strip()
+    if not u.startswith("/images/"):
+        raise HTTPException(400, f"仅支持项目内图片路径：{u}")
+    rel = u[len("/images/"):]
+    path = (PROJECTS_DIR / rel).resolve()
+    base = PROJECTS_DIR.resolve()
+    if not str(path).startswith(str(base)):
+        raise HTTPException(400, "图片路径非法")
+    if not path.exists():
+        raise HTTPException(404, f"图片不存在：{u}")
+    return path
+
+
+async def _load_image_from_url(url: str) -> Image.Image:
+    u = (url or "").strip()
+    if not u:
+        raise HTTPException(400, "图片URL不能为空")
+    if u.startswith("/images/"):
+        p = _resolve_local_image_path(u)
+        return Image.open(p).convert("RGB")
+    if u.startswith("http://") or u.startswith("https://"):
+        import httpx as _httpx
+        async with _httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.get(u)
+        if r.status_code >= 400:
+            raise HTTPException(502, f"读取远程图片失败（HTTP {r.status_code}）")
+        return Image.open(BytesIO(r.content)).convert("RGB")
+    raise HTTPException(400, f"不支持的图片URL：{u}")
+
+
+def _compose_grid(images: list[Image.Image], layout: str = "horizontal", gap: int = 0) -> Image.Image:
+    if not images:
+        raise HTTPException(400, "资产组没有可拼合的图片")
+    layout = (layout or "horizontal").strip().lower()
+    gap = max(0, int(gap or 0))
+    if layout not in {"horizontal", "grid_3x3", "grid_4x4"}:
+        raise HTTPException(400, "layout 仅支持 horizontal / grid_3x3 / grid_4x4")
+
+    if layout == "horizontal":
+        cols = len(images)
+    elif layout == "grid_4x4":
+        cols = 4
+    else:
+        cols = 3
+    rows = max(1, math.ceil(len(images) / cols))
+
+    cell_w = max(img.width for img in images)
+    cell_h = max(img.height for img in images)
+    canvas_w = cols * cell_w + (cols - 1) * gap
+    canvas_h = rows * cell_h + (rows - 1) * gap
+    canvas = Image.new("RGB", (canvas_w, canvas_h), color=(255, 255, 255))
+
+    for idx, img in enumerate(images):
+        row = idx // cols
+        col = idx % cols
+        if row >= rows:
+            break
+        fitted = ImageOps.contain(img, (cell_w, cell_h))
+        x = col * (cell_w + gap) + (cell_w - fitted.width) // 2
+        y = row * (cell_h + gap) + (cell_h - fitted.height) // 2
+        canvas.paste(fitted, (x, y))
+    return canvas
+
+
+def _lock_value_to_ref(
+    project_id: str,
+    assets: dict,
+    images: dict,
+    category: str,
+    entity_id: str,
+    lock_value: str,
+) -> Optional[dict]:
+    value = (lock_value or "").strip()
+    if not value:
+        return None
+
+    # 兼容旧锁：slot 模式
+    if value in {"main", "front", "side", "back"}:
+        if category == "characters":
+            url = _get_image_slot_url(images, "characters", entity_id, value)
+        else:
+            url = _pick_scene_main_url(images, entity_id) if value == "main" else ""
+        if not url:
+            return None
+        return {
+            "kind": "character" if category == "characters" else "scene",
+            "id": entity_id,
+            "slot": value,
+            "url": url,
+            "resolvedUrl": url if url.startswith("http") else f"http://localhost:8000{url}",
+            "filename": Path(urlparse(url).path).name or f"{entity_id}_{value}.png",
+            "label": value,
+        }
+
+    # 新锁：asset_id
+    _, _, entity, item = _find_approved_asset_by_id(assets, value, preferred_entity_id=entity_id)
+    if entity and item and item.get("url"):
+        url = item["url"]
+        return {
+            "kind": "character" if category == "characters" else "scene",
+            "id": entity_id,
+            "slot": item.get("type") or "",
+            "url": url,
+            "resolvedUrl": url if url.startswith("http") else f"http://localhost:8000{url}",
+            "filename": item.get("filename") or Path(urlparse(url).path).name,
+            "label": item.get("asset_id") or value,
+            "asset_id": item.get("asset_id") or value,
+        }
+
+    # 新锁：group_id（使用已拼合图）
+    if value.startswith("group_"):
+        group = _get_asset_group(assets, value)
+        if group and group.get("composed_url"):
+            url = group["composed_url"]
+            return {
+                "kind": "group",
+                "id": value,
+                "slot": "group",
+                "url": url,
+                "resolvedUrl": url if url.startswith("http") else f"http://localhost:8000{url}",
+                "filename": Path(urlparse(url).path).name or f"{value}.png",
+                "label": group.get("label") or value,
+                "group_id": value,
+            }
+    return None
 
 
 # ════════════════════════════════════════════════════
@@ -1009,6 +1435,548 @@ async def regen_prompt(req: RegeneratePromptRequest):
     return {"prompt": new_prompt}
 
 
+# ── 资产库（approved_assets / generation_sessions / asset_groups）──
+
+@app.get("/api/assets/library/{project_id}")
+async def get_asset_library(project_id: str):
+    assets = _load_assets_library(project_id, persist=True)
+    characters = assets.get("characters", [])
+    scenes = assets.get("scenes", [])
+    approved_count = sum(len((x or {}).get("approved_assets", [])) for x in characters + scenes)
+    pending_count = sum(
+        1
+        for entity in (characters + scenes)
+        for sess in (entity or {}).get("generation_sessions", [])
+        for res in (sess or {}).get("results", [])
+        if (res or {}).get("status") == "draft"
+    )
+    return {
+        "project_id": project_id,
+        "characters": characters,
+        "scenes": scenes,
+        "asset_groups": assets.get("asset_groups", []),
+        "stats": {
+            "approved_total": approved_count,
+            "draft_total": pending_count,
+        },
+    }
+
+
+@app.post("/api/assets/upload")
+async def upload_asset(
+    project_id: str = Form(...),
+    entity_id: str = Form(...),
+    asset_type: str = Form(...),
+    outfit_label: str = Form(""),
+    source_note: str = Form(""),
+    source: str = Form("external_upload"),
+    file: UploadFile = File(...),
+):
+    assets = _load_assets_library(project_id, persist=True)
+    _, category = _find_entity_record(assets, entity_id, create=True)
+    normalized_type = _normalize_asset_type(asset_type)
+    if not _asset_type_allowed_for_category(category, normalized_type):
+        raise HTTPException(400, f"{category} 不支持素材类型 {normalized_type}")
+
+    ext = Path(file.filename or "asset.png").suffix.lower() or ".png"
+    filename = generate_asset_filename(
+        project_id=project_id,
+        entity_id=entity_id,
+        asset_type=normalized_type,
+        outfit_label=outfit_label,
+        ext=ext,
+        assets=assets,
+    )
+    save_dir = PROJECTS_DIR / project_id / category / entity_id
+    save_dir.mkdir(parents=True, exist_ok=True)
+    (save_dir / filename).write_bytes(await file.read())
+
+    url = f"/images/{project_id}/{category}/{entity_id}/{filename}"
+    asset_id = Path(filename).stem
+    source_value = (source or "").strip() or ("external_upload" if source_note else "workshop")
+    approved_item = {
+        "asset_id": asset_id,
+        "filename": filename,
+        "url": url,
+        "type": normalized_type,
+        "outfit_label": _sanitize_outfit_label(outfit_label),
+        "source": source_value,
+        "source_note": source_note,
+        "generation_session_id": None,
+        "approved_at": _now_iso(),
+        "used_in_frames": [],
+    }
+    _append_approved_asset(assets, entity_id, approved_item)
+    save_assets(project_id, assets)
+    return approved_item
+
+
+class GenerationRefImage(BaseModel):
+    url: str
+    role: str = "reference"
+    weight: float = 1.0
+
+
+class GenerationRecipe(BaseModel):
+    workflow_type: str = "text_driven"  # text_driven | outfit_swap | img2img
+    ref_images: list[GenerationRefImage] = Field(default_factory=list)
+    prompt: str
+    constraint_prompt: str = ""
+    negative_prompt: str = ""
+    seed: Optional[int] = None
+    cfg_scale: float = 7.5
+    strength: float = 0.75
+    lock_face: bool = True
+    lock_body_proportion: bool = True
+    lock_skin: bool = True
+    lock_hairstyle: bool = False
+
+
+class GenerateAssetRequest(BaseModel):
+    project_id: str
+    entity_id: str
+    asset_type: str = "R"
+    outfit_label: str = ""
+    recipe: GenerationRecipe
+    img_api_key: str
+    batch_size: int = 4
+    width: int = 0
+    height: int = 0
+    source_note: str = ""
+
+
+def _build_constraint_prompt(recipe: GenerationRecipe) -> str:
+    locked = []
+    if recipe.lock_face:
+        locked.append("人脸特征")
+    if recipe.lock_skin:
+        locked.append("肤质")
+    if recipe.lock_body_proportion:
+        locked.append("身材头身比")
+    if recipe.lock_hairstyle:
+        locked.append("发型")
+    if not locked:
+        return ""
+    return f"保持图1{ '、'.join(locked) }不变，换图2装扮"
+
+
+@app.post("/api/assets/generate")
+async def generate_asset_images(req: GenerateAssetRequest):
+    assets = _load_assets_library(req.project_id, persist=True)
+    _, category = _find_entity_record(assets, req.entity_id, create=True)
+    normalized_type = _normalize_asset_type(req.asset_type)
+    if not _asset_type_allowed_for_category(category, normalized_type):
+        raise HTTPException(400, f"{category} 不支持素材类型 {normalized_type}")
+
+    workflow_type = (req.recipe.workflow_type or "text_driven").strip().lower()
+    if workflow_type not in {"text_driven", "outfit_swap", "img2img"}:
+        raise HTTPException(400, f"不支持的 workflow_type：{req.recipe.workflow_type}")
+    batch_size = max(1, min(12, int(req.batch_size or 1)))
+    prompt_base = (req.recipe.prompt or "").strip()
+    if not prompt_base:
+        raise HTTPException(400, "recipe.prompt 不能为空")
+
+    constraint = (req.recipe.constraint_prompt or "").strip()
+    if workflow_type == "outfit_swap" and not constraint:
+        constraint = _build_constraint_prompt(req.recipe)
+
+    prompt_used = f"{constraint}，{prompt_base}" if constraint else prompt_base
+    w, h, output_aspect = _get_image_size(req.project_id)
+    if req.width > 0 and req.height > 0:
+        w, h = int(req.width), int(req.height)
+    else:
+        aspect_instruction = "竖屏构图，画幅9:16" if output_aspect == "9:16" else "横屏构图，画幅16:9"
+        prompt_used = f"{aspect_instruction}，{prompt_used}"
+
+    results = []
+    for _ in range(batch_size):
+        result_id = f"result_{uuid.uuid4().hex[:8]}"
+        try:
+            img_bytes = await _call_dreamina(prompt_used, req.img_api_key, width=w, height=h)
+            filename = generate_asset_filename(
+                project_id=req.project_id,
+                entity_id=req.entity_id,
+                asset_type=normalized_type,
+                outfit_label=req.outfit_label,
+                ext=".png",
+                assets=assets,
+            )
+            save_dir = PROJECTS_DIR / req.project_id / category / req.entity_id
+            save_dir.mkdir(parents=True, exist_ok=True)
+            (save_dir / filename).write_bytes(img_bytes)
+            url = f"/images/{req.project_id}/{category}/{req.entity_id}/{filename}"
+            results.append({
+                "id": result_id,
+                "asset_id": Path(filename).stem,
+                "filename": filename,
+                "url": url,
+                "status": "draft",
+                "note": "",
+                "seed": req.recipe.seed,
+                "type": normalized_type,
+                "outfit_label": _sanitize_outfit_label(req.outfit_label),
+            })
+        except Exception as e:
+            results.append({
+                "id": result_id,
+                "asset_id": "",
+                "filename": "",
+                "url": "",
+                "status": "failed",
+                "note": "",
+                "error": str(e),
+                "seed": req.recipe.seed,
+                "type": normalized_type,
+                "outfit_label": _sanitize_outfit_label(req.outfit_label),
+            })
+
+    session_id = f"sess_{uuid.uuid4().hex[:8]}"
+    recipe_payload = req.recipe.model_dump() if hasattr(req.recipe, "model_dump") else req.recipe.dict()
+    session = {
+        "session_id": session_id,
+        "created_at": _now_iso(),
+        "workflow_type": workflow_type,
+        "asset_type": normalized_type,
+        "outfit_label": _sanitize_outfit_label(req.outfit_label),
+        "prompt_used": prompt_used,
+        "image_size": {"width": w, "height": h},
+        "source_note": req.source_note,
+        "recipe": recipe_payload,
+        "results": results,
+    }
+    _append_generation_session(assets, req.entity_id, session)
+    save_assets(req.project_id, assets)
+    return {
+        "session_id": session_id,
+        "results": results,
+        "workflow_type": workflow_type,
+        "prompt_used": prompt_used,
+        "width": w,
+        "height": h,
+    }
+
+
+class ApproveGenerationResultRequest(BaseModel):
+    project_id: str
+    entity_id: str
+    session_id: str
+    result_id: str
+    note: str = ""
+
+
+@app.post("/api/assets/approve-result")
+async def approve_generation_result(req: ApproveGenerationResultRequest):
+    assets = _load_assets_library(req.project_id, persist=True)
+    _, session, result = _find_generation_result(assets, req.entity_id, req.session_id, req.result_id)
+    if not session:
+        raise HTTPException(404, f"未找到 session：{req.session_id}")
+    if not result:
+        raise HTTPException(404, f"未找到 result：{req.result_id}")
+    if not result.get("url"):
+        raise HTTPException(400, "该结果没有可用图片URL，无法批准")
+
+    result["status"] = "approved"
+    if req.note.strip():
+        result["note"] = req.note.strip()
+    result["approved_at"] = _now_iso()
+
+    asset_id = result.get("asset_id") or Path(urlparse(result.get("url", "")).path).stem
+    filename = result.get("filename") or Path(urlparse(result.get("url", "")).path).name
+    asset_type = result.get("type") or session.get("asset_type") or ("M" if req.entity_id.startswith("scene_") else "R")
+    approved_item = {
+        "asset_id": asset_id,
+        "filename": filename,
+        "url": result.get("url"),
+        "type": _normalize_asset_type(asset_type),
+        "outfit_label": result.get("outfit_label") or session.get("outfit_label") or "",
+        "source": "workshop",
+        "source_note": session.get("source_note") or "",
+        "generation_session_id": req.session_id,
+        "approved_at": result["approved_at"],
+        "used_in_frames": [],
+    }
+    _append_approved_asset(assets, req.entity_id, approved_item)
+    save_assets(req.project_id, assets)
+    return {"ok": True, "approved_asset": approved_item}
+
+
+class UpdateGenerationResultStatusRequest(BaseModel):
+    project_id: str
+    entity_id: str
+    session_id: str
+    result_id: str
+    status: str  # draft / approved / rejected
+    note: str = ""
+
+
+@app.post("/api/assets/result-status")
+async def update_generation_result_status(req: UpdateGenerationResultStatusRequest):
+    status = (req.status or "").strip().lower()
+    if status not in {"draft", "approved", "rejected"}:
+        raise HTTPException(400, "status 必须是 draft / approved / rejected")
+    assets = _load_assets_library(req.project_id, persist=True)
+    _, session, result = _find_generation_result(assets, req.entity_id, req.session_id, req.result_id)
+    if not session:
+        raise HTTPException(404, f"未找到 session：{req.session_id}")
+    if not result:
+        raise HTTPException(404, f"未找到 result：{req.result_id}")
+
+    result["status"] = status
+    result["updated_at"] = _now_iso()
+    if req.note.strip():
+        result["note"] = req.note.strip()
+
+    approved_asset = None
+    if status == "approved":
+        if not result.get("url"):
+            raise HTTPException(400, "该结果没有可用图片URL，无法批准")
+        asset_id = result.get("asset_id") or Path(urlparse(result.get("url", "")).path).stem
+        filename = result.get("filename") or Path(urlparse(result.get("url", "")).path).name
+        asset_type = result.get("type") or session.get("asset_type") or ("M" if req.entity_id.startswith("scene_") else "R")
+        approved_asset = {
+            "asset_id": asset_id,
+            "filename": filename,
+            "url": result.get("url"),
+            "type": _normalize_asset_type(asset_type),
+            "outfit_label": result.get("outfit_label") or session.get("outfit_label") or "",
+            "source": "workshop",
+            "source_note": session.get("source_note") or "",
+            "generation_session_id": req.session_id,
+            "approved_at": _now_iso(),
+            "used_in_frames": [],
+        }
+        _append_approved_asset(assets, req.entity_id, approved_asset)
+
+    save_assets(req.project_id, assets)
+    return {"ok": True, "result": result, "approved_asset": approved_asset}
+
+
+class ApproveResultCompatRequest(BaseModel):
+    project_id: str
+    session_id: str
+    result_id: str
+    entity_id: str = ""
+    character_id: str = ""
+    scene_id: str = ""
+    note: str = ""
+
+
+@app.post("/api/images/approve-result")
+async def approve_result_compat(req: ApproveResultCompatRequest):
+    entity_id = (req.entity_id or req.character_id or req.scene_id).strip()
+    if not entity_id:
+        raise HTTPException(400, "缺少 entity_id / character_id / scene_id")
+    return await approve_generation_result(ApproveGenerationResultRequest(
+        project_id=req.project_id,
+        entity_id=entity_id,
+        session_id=req.session_id,
+        result_id=req.result_id,
+        note=req.note,
+    ))
+
+
+class ContinueFromResultRequest(BaseModel):
+    project_id: str
+    session_id: str
+    result_id: str
+    img_api_key: str
+    entity_id: str = ""
+    character_id: str = ""
+    scene_id: str = ""
+    batch_size: int = 4
+    prompt_override: str = ""
+    asset_type: str = ""
+    outfit_label: str = ""
+    source_note: str = ""
+
+
+@app.post("/api/images/continue-from-result")
+async def continue_from_result(req: ContinueFromResultRequest):
+    entity_id = (req.entity_id or req.character_id or req.scene_id).strip()
+    if not entity_id:
+        raise HTTPException(400, "缺少 entity_id / character_id / scene_id")
+
+    assets = _load_assets_library(req.project_id, persist=True)
+    _, session, result = _find_generation_result(assets, entity_id, req.session_id, req.result_id)
+    if not session:
+        raise HTTPException(404, f"未找到 session：{req.session_id}")
+    if not result:
+        raise HTTPException(404, f"未找到 result：{req.result_id}")
+    if not result.get("url"):
+        raise HTTPException(400, "该结果没有可用图片URL，无法继续生成")
+
+    raw_recipe = session.get("recipe") or {}
+    workflow_type = (raw_recipe.get("workflow_type") or session.get("workflow_type") or "text_driven").strip()
+    prompt = (req.prompt_override or raw_recipe.get("prompt") or session.get("prompt_used") or "").strip()
+    if not prompt:
+        raise HTTPException(400, "原会话没有可复用提示词，请传 prompt_override")
+
+    ref_images = list(raw_recipe.get("ref_images") or [])
+    ref_images.insert(0, {
+        "url": result.get("url"),
+        "role": "continue_from",
+        "weight": 1.0,
+    })
+    recipe = GenerationRecipe(
+        workflow_type=workflow_type,
+        ref_images=[GenerationRefImage(**x) for x in ref_images if isinstance(x, dict) and x.get("url")],
+        prompt=prompt,
+        constraint_prompt=raw_recipe.get("constraint_prompt", ""),
+        negative_prompt=raw_recipe.get("negative_prompt", ""),
+        seed=result.get("seed") if result.get("seed") is not None else raw_recipe.get("seed"),
+        cfg_scale=float(raw_recipe.get("cfg_scale", 7.5)),
+        strength=float(raw_recipe.get("strength", 0.75)),
+        lock_face=bool(raw_recipe.get("lock_face", True)),
+        lock_body_proportion=bool(raw_recipe.get("lock_body_proportion", True)),
+        lock_skin=bool(raw_recipe.get("lock_skin", True)),
+        lock_hairstyle=bool(raw_recipe.get("lock_hairstyle", False)),
+    )
+
+    return await generate_asset_images(GenerateAssetRequest(
+        project_id=req.project_id,
+        entity_id=entity_id,
+        asset_type=req.asset_type or session.get("asset_type") or result.get("type") or ("M" if entity_id.startswith("scene_") else "R"),
+        outfit_label=req.outfit_label or session.get("outfit_label") or result.get("outfit_label") or "",
+        recipe=recipe,
+        img_api_key=req.img_api_key,
+        batch_size=req.batch_size,
+        source_note=req.source_note or f"continue_from:{req.result_id}",
+    ))
+
+
+class AssetGroupFrameModel(BaseModel):
+    order: int = 0
+    asset_id: str
+    note: str = ""
+
+
+class AssetGroupUpsertRequest(BaseModel):
+    project_id: str
+    group_id: str = ""
+    label: str
+    description: str = ""
+    frames: list[AssetGroupFrameModel] = Field(default_factory=list)
+    layout: str = "horizontal"
+    gap: int = 0
+    used_in_frames: list[str] = Field(default_factory=list)
+
+
+@app.get("/api/assets/groups/{project_id}")
+async def get_asset_groups(project_id: str):
+    assets = _load_assets_library(project_id, persist=True)
+    return {"project_id": project_id, "asset_groups": assets.get("asset_groups", [])}
+
+
+@app.post("/api/assets/groups/upsert")
+async def upsert_asset_group(req: AssetGroupUpsertRequest):
+    layout = (req.layout or "horizontal").strip().lower()
+    if layout not in {"horizontal", "grid_3x3", "grid_4x4"}:
+        raise HTTPException(400, "layout 仅支持 horizontal / grid_3x3 / grid_4x4")
+    if not req.frames:
+        raise HTTPException(400, "frames 不能为空")
+
+    assets = _load_assets_library(req.project_id, persist=True)
+    frame_list = []
+    for i, frame in enumerate(sorted(req.frames, key=lambda x: x.order)):
+        asset_id = (frame.asset_id or "").strip()
+        if not asset_id:
+            continue
+        _, _, _, item = _find_approved_asset_by_id(assets, asset_id)
+        if not item:
+            raise HTTPException(404, f"资产不存在：{asset_id}")
+        frame_list.append({
+            "order": i + 1,
+            "asset_id": asset_id,
+            "note": frame.note or "",
+        })
+    if not frame_list:
+        raise HTTPException(400, "frames 中没有有效资产")
+
+    groups = assets.setdefault("asset_groups", [])
+    group_id = (req.group_id or "").strip() or f"group_{uuid.uuid4().hex[:8]}"
+    group = next((g for g in groups if g.get("group_id") == group_id), None)
+    if not group:
+        group = {"group_id": group_id, "created_at": _now_iso()}
+        groups.append(group)
+
+    group.update({
+        "label": req.label.strip() or group_id,
+        "description": req.description or "",
+        "frames": frame_list,
+        "layout": layout,
+        "gap": max(0, int(req.gap or 0)),
+        "used_in_frames": [x for x in req.used_in_frames if isinstance(x, str)],
+        "updated_at": _now_iso(),
+    })
+    save_assets(req.project_id, assets)
+    return {"ok": True, "group": group}
+
+
+@app.post("/api/assets/groups/{group_id}/compose")
+async def compose_asset_group(group_id: str, project_id: str, entity_id: str = ""):
+    assets = _load_assets_library(project_id, persist=True)
+    group = _get_asset_group(assets, group_id)
+    if not group:
+        raise HTTPException(404, f"资产组不存在：{group_id}")
+    frames = sorted(group.get("frames", []), key=lambda x: x.get("order", 0))
+    if not frames:
+        raise HTTPException(400, "资产组没有可拼合帧")
+
+    images = []
+    for frame in frames:
+        asset_id = frame.get("asset_id")
+        _, _, _, item = _find_approved_asset_by_id(assets, asset_id)
+        if not item:
+            raise HTTPException(404, f"资产不存在：{asset_id}")
+        images.append(await _load_image_from_url(item.get("url", "")))
+
+    composed = _compose_grid(images, layout=group.get("layout", "horizontal"), gap=group.get("gap", 0))
+    buf = BytesIO()
+    composed.save(buf, format="PNG")
+    img_bytes = buf.getvalue()
+
+    composed_asset = None
+    if entity_id.strip():
+        eid = entity_id.strip()
+        category = _entity_category(eid)
+        filename = generate_asset_filename(
+            project_id=project_id,
+            entity_id=eid,
+            asset_type="G",
+            ext=".png",
+            assets=assets,
+        )
+        save_dir = PROJECTS_DIR / project_id / category / eid
+        save_dir.mkdir(parents=True, exist_ok=True)
+        (save_dir / filename).write_bytes(img_bytes)
+        url = f"/images/{project_id}/{category}/{eid}/{filename}"
+        composed_asset = {
+            "asset_id": Path(filename).stem,
+            "filename": filename,
+            "url": url,
+            "type": "G",
+            "outfit_label": "",
+            "source": "asset_group",
+            "source_note": f"由资产组 {group_id} 拼合生成",
+            "generation_session_id": None,
+            "approved_at": _now_iso(),
+            "used_in_frames": [],
+        }
+        _append_approved_asset(assets, eid, composed_asset)
+    else:
+        save_dir = PROJECTS_DIR / project_id / "asset_groups" / group_id / "composed"
+        save_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{group_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+        (save_dir / filename).write_bytes(img_bytes)
+        url = f"/images/{project_id}/asset_groups/{group_id}/composed/{filename}"
+
+    group["composed_url"] = url
+    group["composed_at"] = _now_iso()
+    group["updated_at"] = _now_iso()
+    save_assets(project_id, assets)
+    return {"ok": True, "group_id": group_id, "composed_url": url, "composed_asset": composed_asset}
+
+
 # ════════════════════════════════════════════════════
 # 图片管理
 # ════════════════════════════════════════════════════
@@ -1021,6 +1989,8 @@ async def upload_image(
     view: Optional[str] = None,
     file: UploadFile = File(...),
 ):
+    if category not in ("characters", "scenes"):
+        raise HTTPException(400, "category 必须是 characters 或 scenes")
     path = await save_image(project_id, category, item_id, view, file)
     url = f"/images/{path}"
     slot = view or "main"
@@ -1046,6 +2016,31 @@ async def upload_image(
         "platform_asset_ids": item_meta.get(slot, {}).get("platform_asset_ids", {}),
     }
     save_settings(project_id, settings)
+
+    # 同步写入资产库（向后兼容旧前端上传入口）
+    assets = _load_assets_library(project_id, persist=True)
+    entity, _ = _find_entity_record(assets, item_id, create=True)
+    exists = any((a or {}).get("url") == url for a in entity.get("approved_assets", []))
+    if not exists:
+        ext = Path(filename).suffix.lower() or ".png"
+        asset_id = Path(filename).stem
+        if asset_id in {"main", "front", "side", "back"}:
+            legacy_type = _legacy_slot_asset_type(category, slot)
+            asset_id = f"{item_id}_{legacy_type}_{uuid.uuid4().hex[:4]}"
+        approved_item = {
+            "asset_id": asset_id,
+            "filename": filename,
+            "url": url,
+            "type": _legacy_slot_asset_type(category, slot),
+            "outfit_label": "",
+            "source": "manual_upload",
+            "source_note": "通过旧上传入口上传",
+            "generation_session_id": None,
+            "approved_at": _now_iso(),
+            "used_in_frames": [],
+        }
+        _append_approved_asset(assets, item_id, approved_item)
+        save_assets(project_id, assets)
     return {"path": path, "url": url, "filename": filename}
 
 
@@ -1061,6 +2056,8 @@ class LockReferenceImageRequest(BaseModel):
     category: str
     item_id: str
     slot: str = ""
+    asset_id: str = ""
+    group_id: str = ""
 
 
 @app.post("/api/image-locks/reference")
@@ -1070,6 +2067,10 @@ async def lock_reference_image(req: LockReferenceImageRequest):
 
     valid_slots = {"characters": {"main", "front", "side", "back"}, "scenes": {"main"}}
     slot = (req.slot or "").strip()
+    asset_id = (req.asset_id or "").strip()
+    group_id = (req.group_id or "").strip()
+    if sum(bool(v) for v in (slot, asset_id, group_id)) > 1:
+        raise HTTPException(400, "slot / asset_id / group_id 只能三选一")
     if slot and slot not in valid_slots[req.category]:
         raise HTTPException(400, f"{req.category} 的 slot 无效：{slot}")
 
@@ -1077,21 +2078,40 @@ async def lock_reference_image(req: LockReferenceImageRequest):
     locks = settings.setdefault("image_locks", {})
     cat_locks = locks.setdefault(req.category, {})
 
-    if not slot:
+    if not slot and not asset_id and not group_id:
         cat_locks.pop(req.item_id, None)
         save_settings(req.project_id, settings)
         return {"ok": True, "image_locks": locks}
 
-    imgs = list_project_images(req.project_id)
-    img_url = _get_image_slot_url(imgs, req.category, req.item_id, slot)
-    if not img_url and req.category == "scenes" and slot == "main":
-        img_url = _pick_scene_main_url(imgs, req.item_id)
-    if not img_url:
-        raise HTTPException(400, f"该槽位（{slot}）暂无图片，无法锁定。请先上传或生成图片。")
+    lock_value = ""
+    if asset_id:
+        assets = _load_assets_library(req.project_id, persist=False)
+        found_category, _, _, item = _find_approved_asset_by_id(assets, asset_id, preferred_entity_id=req.item_id)
+        if not item:
+            raise HTTPException(404, f"未找到资产：{asset_id}")
+        if found_category != req.category:
+            raise HTTPException(400, f"资产 {asset_id} 不属于 {req.category}")
+        lock_value = asset_id
+    elif group_id:
+        assets = _load_assets_library(req.project_id, persist=False)
+        group = _get_asset_group(assets, group_id)
+        if not group:
+            raise HTTPException(404, f"资产组不存在：{group_id}")
+        if not group.get("composed_url"):
+            raise HTTPException(400, "该资产组尚未拼合，请先执行 compose")
+        lock_value = group_id
+    else:
+        imgs = list_project_images(req.project_id)
+        img_url = _get_image_slot_url(imgs, req.category, req.item_id, slot)
+        if not img_url and req.category == "scenes" and slot == "main":
+            img_url = _pick_scene_main_url(imgs, req.item_id)
+        if not img_url:
+            raise HTTPException(400, f"该槽位（{slot}）暂无图片，无法锁定。请先上传或生成图片。")
+        lock_value = slot
 
-    cat_locks[req.item_id] = slot
+    cat_locks[req.item_id] = lock_value
     save_settings(req.project_id, settings)
-    return {"ok": True, "image_locks": locks}
+    return {"ok": True, "image_locks": locks, "locked_value": lock_value}
 
 
 # ════════════════════════════════════════════════════
