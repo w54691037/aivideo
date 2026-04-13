@@ -10,7 +10,17 @@ from pydantic import BaseModel
 from openai import AsyncOpenAI
 import anthropic
 import httpx
-import instructor
+import asyncio
+import hashlib
+import json
+from collections import OrderedDict
+
+try:
+    import instructor  # type: ignore
+    INSTRUCTOR_AVAILABLE = True
+except Exception:
+    instructor = None  # type: ignore
+    INSTRUCTOR_AVAILABLE = False
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -58,6 +68,9 @@ PROVIDERS = {
 }
 
 TIMEOUT = httpx.Timeout(120.0, connect=30.0)
+CHAT_CACHE_MAX = 512
+_chat_cache: "OrderedDict[str, str]" = OrderedDict()
+_chat_cache_lock = asyncio.Lock()
 
 
 def _detect_provider(api_key: str) -> str:
@@ -73,6 +86,52 @@ def _detect_provider(api_key: str) -> str:
 # ── 非流式（原接口，保持兼容）──
 
 async def chat(
+    api_key: str,
+    system: str,
+    user: str,
+    max_tokens: int = 8000,
+    provider: str = None,
+    model_name: str = None,
+) -> str:
+    """
+    带语义缓存的 chat 包装层。
+    调用方无需改造，仍然调用 chat(...)。
+    """
+    key_source = "||".join([
+        str(provider or ""),
+        str(model_name or ""),
+        str(max_tokens),
+        hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:12],
+        system or "",
+        user or "",
+    ])
+    cache_key = hashlib.sha256(key_source.encode("utf-8")).hexdigest()[:32]
+
+    async with _chat_cache_lock:
+        cached = _chat_cache.get(cache_key)
+        if cached is not None:
+            _chat_cache.move_to_end(cache_key)
+            return cached
+
+    result = await _chat_uncached(
+        api_key=api_key,
+        system=system,
+        user=user,
+        max_tokens=max_tokens,
+        provider=provider,
+        model_name=model_name,
+    )
+
+    async with _chat_cache_lock:
+        _chat_cache[cache_key] = result
+        _chat_cache.move_to_end(cache_key)
+        while len(_chat_cache) > CHAT_CACHE_MAX:
+            _chat_cache.popitem(last=False)
+
+    return result
+
+
+async def _chat_uncached(
     api_key: str,
     system: str,
     user: str,
@@ -234,8 +293,6 @@ async def chat_structured(
     结构化生成，返回 Pydantic 模型实例。
     使用 instructor 库从 AI 响应中提取结构化数据，减少解析失败率。
     """
-    import asyncio
-
     if not provider:
         provider = _detect_provider(api_key)
 
@@ -245,58 +302,81 @@ async def chat_structured(
 
     max_tokens = min(max_tokens, cfg.get("max_tokens_limit", 8192))
 
-    if provider == "anthropic":
-        # Anthropic 同步客户端 + instructor 补丁
-        sync_client = anthropic.Anthropic(api_key=api_key, timeout=120.0)
-        client = instructor.patch(sync_client)
-        # 使用 asyncio.to_thread 调用同步方法
-        # instructor 为 Anthropic 添加了 .messages.create_with_completion
-        def sync_create():
-            return client.messages.create_with_completion(
+    async def _fallback_parse() -> T:
+        text = await chat(
+            api_key=api_key,
+            system=system,
+            user=user,
+            max_tokens=max_tokens,
+            provider=provider,
+            model_name=model_name,
+        )
+        cleaned = clean_json(text)
+        try:
+            return response_model.model_validate_json(cleaned)
+        except Exception:
+            data = json.loads(cleaned)
+            return response_model.model_validate(data)
+
+    if not INSTRUCTOR_AVAILABLE:
+        return await _fallback_parse()
+
+    try:
+        if provider == "anthropic":
+            # Anthropic 同步客户端 + instructor 补丁
+            sync_client = anthropic.Anthropic(api_key=api_key, timeout=120.0)
+            client = instructor.patch(sync_client)
+            # 使用 asyncio.to_thread 调用同步方法
+            # instructor 为 Anthropic 添加了 .messages.create_with_completion
+            def sync_create():
+                return client.messages.create_with_completion(
+                    model=model_name,
+                    max_tokens=max_tokens,
+                    system=system,
+                    messages=[{"role": "user", "content": user}],
+                    response_model=response_model,
+                )
+            completion = await asyncio.to_thread(sync_create)
+            return completion
+        elif provider == "gemini":
+            # Gemini 使用 OpenAI 兼容的 API
+            client = AsyncOpenAI(
+                api_key=api_key, base_url=cfg["base_url"], timeout=TIMEOUT
+            )
+            client = instructor.patch(client)
+            completion = await client.chat.completions.create_with_completion(
                 model=model_name,
                 max_tokens=max_tokens,
-                system=system,
-                messages=[{"role": "user", "content": user}],
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
                 response_model=response_model,
             )
-        completion = await asyncio.to_thread(sync_create)
-        return completion
-    elif provider == "gemini":
-        # Gemini 使用 OpenAI 兼容的 API
-        client = AsyncOpenAI(
-            api_key=api_key, base_url=cfg["base_url"], timeout=TIMEOUT
-        )
-        client = instructor.patch(client)
-        completion = await client.chat.completions.create_with_completion(
-            model=model_name,
-            max_tokens=max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            response_model=response_model,
-        )
-        return completion
-    else:
-        # deepseek, openai, doubao 等使用 OpenAI 兼容的 API
-        http_client = httpx.AsyncClient(timeout=TIMEOUT, trust_env=False)
-        client = AsyncOpenAI(
-            api_key=api_key,
-            base_url=cfg["base_url"],
-            timeout=TIMEOUT,
-            http_client=http_client,
-        )
-        client = instructor.patch(client)
-        completion = await client.chat.completions.create_with_completion(
-            model=model_name,
-            max_tokens=max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            response_model=response_model,
-        )
-        return completion
+            return completion
+        else:
+            # deepseek, openai, doubao 等使用 OpenAI 兼容的 API
+            http_client = httpx.AsyncClient(timeout=TIMEOUT, trust_env=False)
+            client = AsyncOpenAI(
+                api_key=api_key,
+                base_url=cfg["base_url"],
+                timeout=TIMEOUT,
+                http_client=http_client,
+            )
+            client = instructor.patch(client)
+            completion = await client.chat.completions.create_with_completion(
+                model=model_name,
+                max_tokens=max_tokens,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                response_model=response_model,
+            )
+            return completion
+    except Exception:
+        # instructor 解析失败时，自动回退到普通 chat + Pydantic 验证
+        return await _fallback_parse()
 
 
 # ── JSON 清理（不变）──

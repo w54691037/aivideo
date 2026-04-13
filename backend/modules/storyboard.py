@@ -1,6 +1,7 @@
 import json
+from inspect import isawaitable
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Callable, Awaitable, Any
 from modules.ai_client import chat, clean_json, chat_structured
 from modules.video_model_adapter import get_storyboard_ref_rules
 
@@ -309,3 +310,343 @@ async def regenerate_storyboard_item(storyboard: dict, frame_id: str, field: str
         )
         text = await chat(api_key, STORYBOARD_SYSTEM, prompt, max_tokens=500, provider=provider, model_name=model_name)
         return {field: text.strip()}
+
+
+# ── 两阶段分镜：规划 + 按规划生成 ──
+
+class StoryboardPlanChapter(BaseModel):
+    chapter_index: int
+    chapter_title: str
+    frame_count: int = 4
+    key_frames: List[str] = Field(default_factory=list)
+    emotion_arc: str = ""
+    pacing: str = "normal"  # slow | normal | fast
+
+
+class StoryboardPlan(BaseModel):
+    total_frames_estimate: int = 0
+    pacing_note: str = ""
+    chapters: List[StoryboardPlanChapter] = Field(default_factory=list)
+
+
+PLAN_SYSTEM_V2 = """你是专业漫剧分镜导演，负责在正式生成提示词之前，先制定全片分镜规划方案。
+规划阶段的任务是：看清全局，合理分配节奏，标出关键镜头。
+输出必须是合法JSON，不包含任何其他内容。"""
+
+PLAN_PROMPT_V2 = """请为以下漫剧剧本制定分镜规划方案。
+
+剧本标题：{title}
+总章节数：{chapter_count}
+全局基底：{global_base}
+
+角色列表：
+{characters}
+
+场景列表：
+{scenes}
+
+各章节摘要：
+{chapters_summary}
+
+请输出分镜规划JSON：
+{{
+  "total_frames_estimate": 预计总镜头数（整数）,
+  "pacing_note": "整体节奏说明，50字以内",
+  "chapters": [
+    {{
+      "chapter_index": 1,
+      "chapter_title": "章节标题",
+      "frame_count": 该章建议镜头数,
+      "key_frames": ["关键镜头描述（每条15字以内）"],
+      "emotion_arc": "本章情绪弧线，20字以内",
+      "pacing": "slow|normal|fast"
+    }}
+  ]
+}}"""
+
+STORYBOARD_SYSTEM_V2 = """你是专业漫剧分镜导演，擅长将剧本转化为精准的视频分镜提示词。
+
+你必须严格遵守以下提示词写作规则：
+{template_content}
+
+输出格式要求：
+- 提示词用中文写成一段连贯的镜头语言，像导演在给摄影师说戏
+- 全文必须使用中文，不要夹杂英文单词、英文缩写和英文标点
+- 不要分项填表，不要用标签，写成自然流动的段落
+- 声音设计：每格必须包含可听见的人声台词（至少一句，用「」标注）、环境音、特效音；不写背景音乐/配乐/BGM
+
+【角色外貌铁律】
+参考图已经锁定了角色全部外貌信息。
+因此：禁止在提示词中描述发型、发色、五官、服装、体型等外貌信息。
+提示词只写动作、身体语言、镜头运动。"""
+
+FRAME_PROMPT_V2 = """根据分镜规划，为以下章节生成具体的视频提示词。
+
+【全局信息（所有镜头共用，提示词里不重复）】
+全局基底：{global_base}
+统一画幅：{output_aspect_desc}
+视频模型：{video_model_label}
+素材引用规则：{model_reference_hint}
+提示词模板：【{template_name}】
+
+【本章规划】
+章节：第{chapter_index}章《{chapter_title}》
+建议镜头数：{frame_count}格
+情绪弧线：{emotion_arc}
+节奏：{pacing_label}
+关键镜头：{key_frames}
+
+【前一章结尾状态（衔接用）】
+{prev_ending}
+
+【本章剧情】
+{chapter_text}
+
+【角色（仅供理解剧情，禁止把外貌写入提示词）】
+{characters}
+→ 外貌由参考图全权负责，提示词只写动作和身体语言
+
+【场景】
+{scenes}
+
+请严格按规划生成 {frame_count} 格分镜，每格提示词按【{template_name}】规则写成连贯导演语言。
+
+输出JSON（只输出JSON）：
+{{
+  "frames": [
+    {{
+      "id": "frame_001",
+      "sequence": {seq_start},
+      "chapter": "{chapter_title}",
+      "scene_description": "给创作者看的场景说明，30字以内",
+      "video_prompt": "完整视频提示词，中文，连贯导演语言，200-400字，禁止描述外貌，必须包含台词「」+人声+环境音+特效音，不写背景音乐",
+      "duration": "建议时长，如：5-8秒",
+      "is_key_frame": false,
+      "characters_involved": ["角色id"],
+      "scene_id": "场景id或空字符串"
+    }}
+  ],
+  "chapter_ending_state": "本章最后一格结束时的画面状态，30字以内，供下一章衔接用"
+}}"""
+
+
+def _build_plan_defaults(chapters: List[dict]) -> dict:
+    normalized = []
+    for ch in chapters:
+        normalized.append({
+            "chapter_index": int(ch.get("index", 0)),
+            "chapter_title": ch.get("title", ""),
+            "frame_count": 4,
+            "key_frames": [],
+            "emotion_arc": "",
+            "pacing": "normal",
+        })
+    return {
+        "total_frames_estimate": sum(item["frame_count"] for item in normalized),
+        "pacing_note": "默认节奏：每章4格，可手动调整。",
+        "chapters": normalized,
+    }
+
+
+def _normalize_plan(plan: dict, chapters: List[dict]) -> dict:
+    if not isinstance(plan, dict):
+        return _build_plan_defaults(chapters)
+
+    by_idx = {}
+    for item in plan.get("chapters", []) or []:
+        if not isinstance(item, dict):
+            continue
+        idx = int(item.get("chapter_index", 0) or 0)
+        if idx <= 0:
+            continue
+        by_idx[idx] = {
+            "chapter_index": idx,
+            "chapter_title": str(item.get("chapter_title", "") or ""),
+            "frame_count": max(1, min(12, int(item.get("frame_count", 4) or 4))),
+            "key_frames": [str(x) for x in (item.get("key_frames", []) or []) if str(x).strip()],
+            "emotion_arc": str(item.get("emotion_arc", "") or ""),
+            "pacing": str(item.get("pacing", "normal") or "normal"),
+        }
+
+    normalized = []
+    for ch in chapters:
+        idx = int(ch.get("index", 0) or 0)
+        base = by_idx.get(idx) or {
+            "chapter_index": idx,
+            "chapter_title": ch.get("title", ""),
+            "frame_count": 4,
+            "key_frames": [],
+            "emotion_arc": "",
+            "pacing": "normal",
+        }
+        if not base["chapter_title"]:
+            base["chapter_title"] = ch.get("title", "")
+        normalized.append(base)
+
+    total = int(plan.get("total_frames_estimate", 0) or 0)
+    if total <= 0:
+        total = sum(item["frame_count"] for item in normalized)
+
+    return {
+        "total_frames_estimate": total,
+        "pacing_note": str(plan.get("pacing_note", "") or ""),
+        "chapters": normalized,
+    }
+
+
+async def plan_storyboard(
+    story: dict,
+    assets: dict,
+    api_key: str,
+    global_base: str,
+    provider: str = None,
+    model_name: str = None,
+) -> dict:
+    chapters = sorted((story or {}).get("chapters", []), key=lambda c: c.get("index", 0))
+    if not chapters:
+        return _build_plan_defaults([])
+
+    chars = [c for c in (assets or {}).get("characters", []) if isinstance(c, dict)]
+    scenes = [s for s in (assets or {}).get("scenes", []) if isinstance(s, dict)]
+    chars_str = "\n".join(f"{c.get('id','')}: {c.get('name','')}（{c.get('role','')}）" for c in chars) or "暂无"
+    scenes_str = "\n".join(f"{s.get('id','')}: {s.get('name','')}" for s in scenes) or "暂无"
+    chapters_summary = "\n".join(
+        f"第{ch.get('index', 0)}章《{ch.get('title', '')}》：{(ch.get('content', '') or '')[:150]}..."
+        for ch in chapters
+    )
+
+    prompt = PLAN_PROMPT_V2.format(
+        title=(story or {}).get("title", ""),
+        chapter_count=len(chapters),
+        global_base=global_base,
+        characters=chars_str,
+        scenes=scenes_str,
+        chapters_summary=chapters_summary,
+    )
+
+    try:
+        structured: StoryboardPlan = await chat_structured(
+            api_key,
+            PLAN_SYSTEM_V2,
+            prompt,
+            response_model=StoryboardPlan,
+            max_tokens=3000,
+            provider=provider,
+            model_name=model_name,
+        )
+        plan = structured.model_dump()
+    except Exception:
+        text = await chat(
+            api_key,
+            PLAN_SYSTEM_V2,
+            prompt,
+            max_tokens=3000,
+            provider=provider,
+            model_name=model_name,
+        )
+        plan = json.loads(clean_json(text))
+
+    return _normalize_plan(plan, chapters)
+
+
+async def generate_storyboard_from_plan(
+    plan: dict,
+    story: dict,
+    assets: dict,
+    api_key: str,
+    template_name: str,
+    template_content: str,
+    global_base: str,
+    output_aspect_desc: str,
+    video_model_label: str,
+    model_reference_hint: str,
+    provider: str = None,
+    model_name: str = None,
+    on_progress: Optional[Callable[[int, int, str], Awaitable[Any] | Any]] = None,
+) -> dict:
+    chapters = sorted((story or {}).get("chapters", []), key=lambda c: c.get("index", 0))
+    normalized_plan = _normalize_plan(plan, chapters)
+    plan_map = {int(ch["chapter_index"]): ch for ch in normalized_plan.get("chapters", [])}
+
+    chars = [c for c in (assets or {}).get("characters", []) if isinstance(c, dict)]
+    scenes = [s for s in (assets or {}).get("scenes", []) if isinstance(s, dict)]
+    chars_str = "\n".join(f"{c.get('id','')}: {c.get('name','')}（{c.get('role','')}）" for c in chars) or "暂无"
+    scenes_str = "\n".join(f"{s.get('id','')}: {s.get('name','')}" for s in scenes) or "暂无"
+
+    system = STORYBOARD_SYSTEM_V2.format(template_content=template_content or "请使用简洁的中文导演语言。")
+    total_chapters = len(chapters)
+    pacing_map = {"slow": "舒缓", "normal": "正常", "fast": "紧张密集"}
+    all_frames = []
+    frame_seq = 1
+    prev_ending = "无（第一章）"
+
+    for idx, chapter in enumerate(chapters):
+        chapter_plan = plan_map.get(int(chapter.get("index", 0)), {})
+        frame_count = int(chapter_plan.get("frame_count", 4) or 4)
+        frame_count = max(1, min(12, frame_count))
+        emotion_arc = str(chapter_plan.get("emotion_arc", "") or "")
+        pacing = pacing_map.get(str(chapter_plan.get("pacing", "normal") or "normal"), "正常")
+        key_frames = "、".join(chapter_plan.get("key_frames", []) or []) or "无特殊要求"
+
+        if on_progress:
+            maybe = on_progress(
+                idx,
+                total_chapters,
+                f"生成第{chapter.get('index', idx + 1)}章《{chapter.get('title', '')}》（{frame_count}格）...",
+            )
+            if isawaitable(maybe):
+                await maybe
+
+        chapter_text = f"第{chapter.get('index', idx + 1)}章 {chapter.get('title', '')}\n\n{chapter.get('content', '')}"
+        prompt = FRAME_PROMPT_V2.format(
+            global_base=global_base,
+            output_aspect_desc=output_aspect_desc,
+            video_model_label=video_model_label,
+            model_reference_hint=model_reference_hint,
+            template_name=template_name,
+            chapter_index=chapter.get("index", idx + 1),
+            chapter_title=chapter.get("title", ""),
+            frame_count=frame_count,
+            emotion_arc=emotion_arc,
+            pacing_label=pacing,
+            key_frames=key_frames,
+            prev_ending=prev_ending,
+            chapter_text=chapter_text[:2000],
+            characters=chars_str,
+            scenes=scenes_str,
+            seq_start=frame_seq,
+        )
+
+        try:
+            text = await chat(
+                api_key,
+                system,
+                prompt,
+                max_tokens=6000,
+                provider=provider,
+                model_name=model_name,
+            )
+            result = json.loads(clean_json(text))
+            frames = result.get("frames", []) if isinstance(result, dict) else []
+            prev_ending = (result.get("chapter_ending_state", "") if isinstance(result, dict) else "") or ""
+        except Exception:
+            frames = []
+            prev_ending = ""
+
+        for frame in frames:
+            if not isinstance(frame, dict):
+                continue
+            frame["id"] = frame.get("id") or f"frame_{frame_seq:03d}"
+            frame["sequence"] = frame_seq
+            frame["chapter"] = chapter.get("title", f"第{chapter.get('index', idx + 1)}章")
+            all_frames.append(frame)
+            frame_seq += 1
+
+    return {
+        "total_frames": len(all_frames),
+        "frames": all_frames,
+        "global_base": global_base,
+        "template_name": template_name,
+        "generated_chapter_count": total_chapters,
+        "plan": normalized_plan,
+    }

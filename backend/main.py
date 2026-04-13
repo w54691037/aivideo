@@ -25,7 +25,12 @@ from modules.story import (
 )
 from modules.extractor import extract_assets, extract_increment_assets
 from modules.prompt_gen import generate_image_prompts, regenerate_single_prompt
-from modules.storyboard import generate_storyboard, regenerate_storyboard_item
+from modules.storyboard import (
+    generate_storyboard,
+    regenerate_storyboard_item,
+    plan_storyboard as plan_storyboard_v2,
+    generate_storyboard_from_plan as generate_storyboard_from_plan_v2,
+)
 from modules.style_manager import get_image_style, get_video_style, DEFAULT_STYLE
 from modules.video_model_adapter import (
     DEFAULT_VIDEO_MODEL, DEFAULT_OUTPUT_ASPECT,
@@ -1224,6 +1229,47 @@ async def generate_char_all_views(req: GenCharAllViewsRequest):
     return {"results": results}
 
 
+class GenCharSheetRequest(BaseModel):
+    project_id: str
+    character_id: str
+    prompt: str
+    img_api_key: str
+    style_extra: str = ""
+
+
+@app.post("/api/images/generate-char-sheet")
+async def generate_char_sheet(req: GenCharSheetRequest):
+    if not req.prompt.strip():
+        raise HTTPException(400, "prompt 不能为空")
+    assets = get_assets(req.project_id)
+    if not assets:
+        raise HTTPException(404, "请先提取素材")
+    char = next((c for c in assets.get("characters", []) if c["id"] == req.character_id), None)
+    if not char:
+        raise HTTPException(404, "角色不存在")
+
+    settings = get_settings(req.project_id)
+    style = req.style_extra or settings.get("style", {}).get("base", "")
+    img_w, img_h, output_aspect = _get_image_size(req.project_id)
+    aspect_instruction = (
+        "vertical composition, 9:16 frame"
+        if output_aspect == "9:16"
+        else "horizontal composition, 16:9 frame"
+    )
+    prompt = f"{aspect_instruction}, {req.prompt.strip()}"
+    if style:
+        prompt = f"{style}, {prompt}"
+
+    img_bytes = await _call_dreamina(prompt, req.img_api_key, width=img_w, height=img_h)
+    char_name = char.get("name", req.character_id).replace("/", "_").replace(" ", "_")
+    display_filename = f"{req.character_id}_{char_name}_设定页.png"
+    url = _save_img_and_meta(req.project_id, "characters", req.character_id,
+                             "main", display_filename, img_bytes)
+    return {"ok": True, "character_id": req.character_id, "url": url,
+            "filename": display_filename, "output_aspect": output_aspect,
+            "width": img_w, "height": img_h}
+
+
 class GenSceneImgRequest(BaseModel):
     project_id: str
     scene_id: str
@@ -1344,16 +1390,15 @@ async def generate_video_from_frame(req: GenerateVideoRequest):
             videos.insert(0, record)
         save_video_results(req.project_id, videos)
 
-        # 发布视频管道事件
-        status = record.get("status")
-        if status in ("completed", "failed"):
-            # 视频任务完成或失败
-            video_status = "completed" if status == "completed" else "failed"
-            message = "视频生成完成" if status == "completed" else f"视频生成失败: {record.get('error', '')}"
-            await publish_pipeline_event(req.project_id, "video", video_status, message)
-        elif status == "running":
+        # 发布视频管道事件（与视频任务真实状态对齐）
+        status = str(record.get("status", "")).lower()
+        if status == "done":
+            await publish_pipeline_event(req.project_id, "video", "completed", "视频生成完成")
+        elif status in ("failed", "timeout"):
+            err = record.get("error") or record.get("download_error") or status
+            await publish_pipeline_event(req.project_id, "video", "failed", f"视频生成失败: {err}")
+        elif status in ("polling", "pending"):
             await publish_pipeline_event(req.project_id, "video", "running", "视频生成中...")
-        # 其他状态如 pending 等忽略
 
     # 发布视频开始事件
     await publish_pipeline_event(req.project_id, "video", "running", "开始生成视频...")
@@ -1661,28 +1706,17 @@ async def storyboard_plan(req: StoryboardRequest):
     """
     mc = _get_model_config(req.project_id, req.api_key)
     ctx = _build_common_context(req.project_id, req.template_name, req.global_base, req.output_aspect)
-
-    chapters_summary = "\n".join(
-        f"第{ch['index']}章《{ch['title']}》：{ch.get('content', '')[:150]}..."
-        for ch in ctx["chapters"]
-    )
-
-    prompt = PLAN_PROMPT.format(
-        title=ctx["story"].get("title", ""),
-        chapter_count=len(ctx["chapters"]),
-        global_base=ctx["global_base"],
-        characters=ctx["chars_str"],
-        scenes=ctx["scenes_str"],
-        chapters_summary=chapters_summary,
-    )
-
+    await publish_pipeline_event(req.project_id, "storyboard", "running", "正在生成分镜规划...")
     try:
-        text = await chat(
-            mc["api_key"], PLAN_SYSTEM, prompt, max_tokens=3000,
+        plan = await plan_storyboard_v2(
+            story=ctx["story"],
+            assets=ctx["assets"],
+            api_key=mc["api_key"],
+            global_base=ctx["global_base"],
             provider=mc["provider"], model_name=mc["model_name"],
         )
-        plan = json.loads(clean_json(text))
     except Exception as e:
+        await publish_pipeline_event(req.project_id, "storyboard", "failed", f"分镜规划失败: {e}")
         raise HTTPException(500, f"规划生成失败：{e}")
 
     # 持久化规划，供阶段二使用
@@ -1694,6 +1728,7 @@ async def storyboard_plan(req: StoryboardRequest):
         "output_aspect": ctx["output_aspect"],
     })
     save_settings(req.project_id, settings)
+    await publish_pipeline_event(req.project_id, "storyboard", "pending", "分镜规划已生成，等待确认")
 
     return {
         "plan": plan,
@@ -1731,90 +1766,51 @@ async def storyboard_generate_from_plan(req: StoryboardGenerateFromPlanRequest):
     if not plan:
         raise HTTPException(400, "请先生成分镜规划")
 
-    plan_chapters = {ch["chapter_index"]: ch for ch in plan.get("chapters", [])}
-    system = STORYBOARD_SYSTEM_V2.format(template_content=ctx["template_content"])
     total_chapters = len(ctx["chapters"])
+    await publish_pipeline_event(req.project_id, "storyboard", "running", "分镜生成任务已提交")
 
     async def _task_fn(task):
-        all_frames = []
-        frame_seq = 1
-        prev_ending = "无（第一章）"
-        pacing_map = {"slow": "舒缓", "normal": "正常", "fast": "紧张密集"}
+        try:
+            async def _on_progress(progress: int, total: int, message: str):
+                task.update(progress=progress, message=message)
 
-        for ch_idx, ch in enumerate(ctx["chapters"]):
-            ch_plan = plan_chapters.get(ch["index"], {})
-            frame_count = ch_plan.get("frame_count", 4)
-            emotion_arc = ch_plan.get("emotion_arc", "")
-            pacing = pacing_map.get(ch_plan.get("pacing", "normal"), "正常")
-            key_frames = "、".join(ch_plan.get("key_frames", [])) or "无特殊要求"
-
-            task.update(
-                progress=ch_idx,
-                message=f"生成第{ch['index']}章《{ch['title']}》（{frame_count}格）...",
-            )
-
-            chapter_text = f"第{ch['index']}章 {ch['title']}\n\n{ch['content']}"
-            prompt = FRAME_PROMPT.format(
+            result = await generate_storyboard_from_plan_v2(
+                plan=plan,
+                story=ctx["story"],
+                assets=ctx["assets"],
+                api_key=mc["api_key"],
+                template_name=req.template_name,
+                template_content=ctx["template_content"],
                 global_base=ctx["global_base"],
                 output_aspect_desc=ctx["output_aspect_desc"],
                 video_model_label=ctx["video_model_label"],
                 model_reference_hint=ctx["model_reference_hint"],
-                template_name=req.template_name,
-                chapter_index=ch["index"],
-                chapter_title=ch["title"],
-                frame_count=frame_count,
-                emotion_arc=emotion_arc,
-                pacing_label=pacing,
-                key_frames=key_frames,
-                prev_ending=prev_ending,
-                chapter_text=chapter_text[:2000],
-                characters=ctx["chars_str"],
-                scenes=ctx["scenes_str"],
-                seq_start=frame_seq,
+                provider=mc["provider"],
+                model_name=mc["model_name"],
+                on_progress=_on_progress,
             )
+            storyboard = {
+                **result,
+                "video_model": ctx["video_model"],
+                "output_aspect": ctx["output_aspect"],
+            }
+            save_storyboard(req.project_id, storyboard)
 
-            try:
-                text = await chat(
-                    mc["api_key"], system, prompt, max_tokens=6000,
-                    provider=mc["provider"], model_name=mc["model_name"],
-                )
-                result = json.loads(clean_json(text))
-                frames = result.get("frames", [])
-                prev_ending = result.get("chapter_ending_state", "")
-            except Exception as e:
-                logger.warning(f"第{ch['index']}章分镜生成失败: {e}")
-                frames = []
-                prev_ending = ""
+            settings = get_settings(req.project_id)
+            settings.setdefault("storyboard_settings", {}).update({
+                "global_base": ctx["global_base"],
+                "template_name": req.template_name,
+                "output_aspect": ctx["output_aspect"],
+                "plan": storyboard.get("plan", plan),
+            })
+            save_settings(req.project_id, settings)
 
-            for frame in frames:
-                frame["id"] = frame.get("id") or f"frame_{frame_seq:03d}"
-                frame["sequence"] = frame_seq
-                frame["chapter"] = ch.get("title", f"第{ch['index']}章")
-                all_frames.append(frame)
-                frame_seq += 1
-
-        storyboard = {
-            "total_frames": len(all_frames),
-            "frames": all_frames,
-            "global_base": ctx["global_base"],
-            "template_name": req.template_name,
-            "generated_chapter_count": total_chapters,
-            "video_model": ctx["video_model"],
-            "output_aspect": ctx["output_aspect"],
-            "plan": plan,
-        }
-        save_storyboard(req.project_id, storyboard)
-
-        settings = get_settings(req.project_id)
-        settings.setdefault("storyboard_settings", {}).update({
-            "global_base": ctx["global_base"],
-            "template_name": req.template_name,
-            "output_aspect": ctx["output_aspect"],
-        })
-        save_settings(req.project_id, settings)
-
-        task.update(progress=total_chapters, message=f"完成，共生成 {len(all_frames)} 格分镜")
-        return storyboard
+            task.update(progress=total_chapters, message=f"完成，共生成 {storyboard.get('total_frames', 0)} 格分镜")
+            await publish_pipeline_event(req.project_id, "storyboard", "completed", "分镜生成完成")
+            return storyboard
+        except Exception as e:
+            await publish_pipeline_event(req.project_id, "storyboard", "failed", f"分镜生成失败: {e}")
+            raise
 
     task = task_queue.submit(
         name=f"分镜生成：{ctx['story'].get('title', '')}",

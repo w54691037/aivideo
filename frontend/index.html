@@ -16,10 +16,12 @@
   --paper2: #ede8dc;
   --red: #c0392b;
   --red2: #e74c3c;
+  --orange: #d38b21;
+  --green: #2f8f5b;
   --gold: #d4a017;
   --muted: #8a8070;
   --border: #c8bfa8;
-  --sidebar-w: 236px;
+  --sidebar-w: 208px;
   --radius: 10px;
 }
 
@@ -39,14 +41,16 @@ body {
 /* ── Sidebar ── */
 .sidebar {
   width: var(--sidebar-w);
-  background: #12121a;
+  background:
+    radial-gradient(700px 260px at 20% -80px, #2a3045 0%, transparent 70%),
+    linear-gradient(180deg, #11131c 0%, #0d0f16 55%, #090b11 100%);
   border-right: 1px solid #2a2a3a;
   display: flex;
   flex-direction: column;
   position: fixed;
   top: 0; left: 0; bottom: 0;
   z-index: 100;
-  box-shadow: 8px 0 24px rgba(0, 0, 0, .2);
+  box-shadow: 10px 0 26px rgba(0, 0, 0, .3);
 }
 
 .sidebar-logo {
@@ -100,12 +104,23 @@ body {
 }
 .btn-new-project:hover { border-color: var(--gold); color: var(--gold); }
 
-.sidebar-nav { flex: 1; padding: 16px 0; }
+.sidebar-nav {
+  flex: 1;
+  padding: 14px 10px 10px;
+  overflow-y: auto;
+}
+.sidebar-nav-title {
+  color: #7f8394;
+  font-size: 11px;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  padding: 0 8px 8px;
+}
 .nav-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 20px;
+  padding: 10px 12px;
   color: #888;
   cursor: pointer;
   transition: all .15s;
@@ -116,11 +131,13 @@ body {
   width: 100%;
   text-align: left;
   font-family: inherit;
+  border-radius: 8px;
+  margin-bottom: 4px;
 }
 .nav-item:hover { color: #ddd; background: #1e1e2e; }
 .nav-item.active {
   color: #fff;
-  background: #1e1e2e;
+  background: linear-gradient(90deg, rgba(40, 45, 64, .95), rgba(26, 29, 43, .95));
 }
 .nav-item.active::before {
   content: '';
@@ -131,6 +148,40 @@ body {
   border-radius: 0 2px 2px 0;
 }
 .nav-icon { font-size: 16px; }
+.nav-status {
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 1;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #3a3a4a;
+  color: #9aa0b1;
+  background: #171724;
+}
+.nav-status.completed {
+  border-color: #2f8f5b;
+  color: #8de0b3;
+  background: #10251a;
+}
+.nav-status.running {
+  border-color: #c7922b;
+  color: #ffd28a;
+  background: #2a220f;
+}
+.nav-status.failed {
+  border-color: #aa3a3a;
+  color: #ffb0b0;
+  background: #2a1111;
+}
+.nav-status.pending {
+  border-color: #3a3a4a;
+  color: #9aa0b1;
+  background: #171724;
+}
 .nav-badge {
   margin-left: auto;
   background: var(--red);
@@ -141,77 +192,234 @@ body {
   font-weight: 600;
 }
 
+.sidebar-summary {
+  margin: 10px;
+  margin-top: 6px;
+  background: #171724;
+  border: 1px solid #2f3342;
+  border-radius: 10px;
+  padding: 10px;
+}
+.sidebar-summary h4 {
+  font-size: 12px;
+  color: #d7dbe8;
+  margin-bottom: 8px;
+}
+.sidebar-summary-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #8f95a8;
+  margin-bottom: 4px;
+}
+.sidebar-summary-row b {
+  color: #e3e7f1;
+  font-weight: 600;
+}
+
 /* ── Main ── */
 .main {
   margin-left: var(--sidebar-w);
   flex: 1;
-  background: var(--paper);
+  background:
+    radial-gradient(1200px 500px at 18% -120px, #ffffff 0%, #f9f4ea 45%, transparent 70%),
+    linear-gradient(180deg, #f4eee4 0%, #efe8dd 60%, #ebe3d7 100%);
   min-height: 100vh;
   display: flex;
   flex-direction: column;
 }
 
 .topbar {
-  background: var(--paper);
+  background: rgba(245, 240, 232, 0.92);
   border-bottom: 1px solid #d8cdb6;
   padding: 16px 32px;
   display: flex;
   align-items: center;
-  gap: 16px;
+  justify-content: space-between;
+  gap: 20px;
   position: sticky;
   top: 0;
   z-index: 50;
-  box-shadow: 0 2px 10px rgba(0,0,0,.04);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(65, 45, 20, .08);
+}
+.topbar-left {
+  min-width: 0;
 }
 .topbar-title {
   font-family: 'Noto Serif SC', serif;
   font-size: 24px;
   font-weight: 900;
-  flex: 1;
 }
 .topbar-subtitle {
   font-size: 13px;
   color: var(--muted);
 }
-
-/* ── API Key bar ── */
-.apikey-bar {
-  background: #1e1e2e;
-  padding: 10px 32px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.api-chip {
+.topbar-actions {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  border: 1px solid #3a3a4a;
-  color: #c8cbd5;
-  background: #151521;
-}
-.api-chip.ready {
-  border-color: #2f8f5b;
-  color: #8de0b3;
-  background: #10251a;
-}
-.api-chip b {
-  font-weight: 600;
-  color: #f5f5f8;
-}
-.apikey-actions {
-  margin-left: auto;
-  display: flex;
   align-items: center;
   gap: 8px;
 }
-.api-legend {
+
+.workspace-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 18px;
+  padding: 16px 18px 22px;
+  flex: 1;
+}
+.workspace-main {
+  min-width: 0;
+}
+
+.workspace-rail {
+  position: sticky;
+  top: 84px;
+  height: fit-content;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rail-card {
+  border: 1px solid #d8cdb6;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fffdf8 0%, #f9f4e9 100%);
+  box-shadow: 0 10px 22px rgba(72, 49, 19, .08);
+  overflow: hidden;
+  animation: riseIn .28s ease;
+}
+.rail-card-head {
+  background: linear-gradient(90deg, #0d111d, #132238);
+  color: #fff;
+  padding: 10px 12px;
   font-size: 12px;
-  color: #8e93a3;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+.rail-card-body {
+  padding: 11px 12px;
+}
+.rail-chip-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+.rail-chip {
+  border: 1px solid #d3c7b0;
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 12px;
+  color: #705f4a;
+  background: #f6f0e5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.rail-chip.ready {
+  border-color: #6db082;
+  background: #e8f8ec;
+  color: #2e6b44;
+}
+.rail-chip b {
+  font-weight: 700;
+  color: #1f2230;
+}
+.rail-chip.ready b {
+  color: #244e37;
+}
+.rail-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rail-stage {
+  width: 100%;
+  border: 1px solid #d2c4aa;
+  background: #fffdfa;
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  color: #2f3448;
+  font-family: inherit;
+}
+.rail-stage.active {
+  border-color: #11192a;
+  box-shadow: inset 0 0 0 1px #11192a;
+}
+.rail-stage-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rail-stage-meta span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-stage-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  font-size: 10px;
+  border: 1px solid #bfb39c;
+  color: #8b7d66;
+  background: #f2ebde;
+}
+.rail-stage-state.completed {
+  border-color: #61a06f;
+  color: #2f7242;
+  background: #e8f8ec;
+}
+.rail-stage-state.running {
+  border-color: #d19a33;
+  color: #8a5a05;
+  background: #fff3d9;
+}
+.rail-stage-state.failed {
+  border-color: #cf5d5d;
+  color: #9e2121;
+  background: #ffe7e7;
+}
+.rail-stage-state.pending {
+  border-color: #cbbca1;
+  color: #85765f;
+  background: #f7f0e4;
+}
+.rail-summary {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #6c614f;
+  margin-bottom: 7px;
+}
+.rail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rail-actions .btn {
+  justify-content: center;
+}
+
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .api-settings-grid {
@@ -269,18 +477,25 @@ body {
 }
 
 /* ── Content ── */
-.content { padding: 28px 32px; flex: 1; }
+.content {
+  padding: 4px 4px 20px;
+  flex: 1;
+}
 
 /* ── Cards ── */
 .card {
-  background: white;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  background: linear-gradient(180deg, #fffefa 0%, #fff 100%);
+  border: 1px solid #d8cdb6;
+  border-radius: 14px;
   overflow: hidden;
   margin-bottom: 24px;
+  box-shadow:
+    0 1px 0 rgba(255,255,255,.9) inset,
+    0 10px 24px rgba(75, 51, 24, .06);
+  animation: riseIn .24s ease;
 }
 .card-header {
-  background: var(--ink);
+  background: linear-gradient(90deg, #0d111d 0%, #11192a 70%, #172236 100%);
   color: white;
   padding: 12px 20px;
   display: flex;
@@ -309,22 +524,25 @@ body {
 .form-group label { font-size: 13px; color: var(--muted); font-weight: 500; }
 .form-group input, .form-group select, .form-group textarea {
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 8px;
   padding: 8px 12px;
   font-family: 'Noto Sans SC', sans-serif;
   font-size: 14px;
-  background: var(--paper);
-  transition: border .15s;
+  background: #f8f3e9;
+  transition: border .15s, box-shadow .15s, background .15s;
 }
 .form-group input:focus, .form-group select:focus, .form-group textarea:focus {
-  outline: none; border-color: var(--ink);
+  outline: none;
+  border-color: #11192a;
+  background: #fffdfa;
+  box-shadow: 0 0 0 3px rgba(17, 25, 42, .08);
 }
 .form-group textarea { resize: vertical; min-height: 80px; }
 
 /* ── Buttons ── */
 .btn {
   padding: 8px 18px;
-  border-radius: 4px;
+  border-radius: 8px;
   border: none;
   font-family: 'Noto Sans SC', sans-serif;
   font-size: 14px;
@@ -337,7 +555,10 @@ body {
 }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .btn-primary { background: var(--ink); color: white; }
-.btn-primary:hover:not(:disabled) { background: #2a2a3a; }
+.btn-primary:hover:not(:disabled) {
+  background: #2a2a3a;
+  box-shadow: 0 6px 14px rgba(10, 10, 15, .25);
+}
 .btn-danger { background: var(--red); color: white; }
 .btn-danger:hover:not(:disabled) { background: var(--red2); }
 .btn-ghost {
@@ -410,14 +631,15 @@ body {
 /* ── Assets grid ── */
 .assets-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 16px;
 }
 .asset-card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid #d8cdb6;
+  border-radius: 12px;
   overflow: hidden;
-  background: white;
+  background: linear-gradient(180deg, #fff 0%, #fffdf7 100%);
+  box-shadow: 0 6px 18px rgba(86, 59, 29, .07);
 }
 .asset-card-head {
   background: var(--paper2);
@@ -471,6 +693,20 @@ body {
   word-break: break-word;
 }
 .prompt-box:hover { border-color: var(--ink); }
+.prompt-box.compact {
+  min-height: 46px;
+  max-height: 92px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.compact-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
 
 .copy-hint {
   font-size: 11px;
@@ -528,17 +764,20 @@ body {
 /* ── Storyboard ── */
 .storyboard-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
 }
 .frame-card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid #d8cdb6;
+  border-radius: 10px;
   background: white;
   overflow: hidden;
-  transition: box-shadow .15s;
+  transition: box-shadow .15s, transform .15s;
 }
-.frame-card:hover { box-shadow: 0 4px 20px rgba(0,0,0,.08); }
+.frame-card:hover {
+  box-shadow: 0 10px 22px rgba(59, 40, 17, .12);
+  transform: translateY(-1px);
+}
 .frame-head {
   background: var(--ink);
   color: white;
@@ -686,11 +925,13 @@ body {
   align-items: center;
   gap: 12px;
   margin-bottom: 20px;
+  padding: 6px 2px;
 }
 .section-header h2 {
   font-family: 'Noto Serif SC', serif;
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 900;
+  letter-spacing: .4px;
 }
 .section-divider {
   flex: 1;
@@ -701,19 +942,26 @@ body {
 /* ── Tabs ── */
 .tabs { display: flex; border-bottom: 2px solid var(--border); margin-bottom: 20px; }
 .tab {
-  padding: 10px 20px;
-  font-size: 14px;
+  padding: 8px 14px;
+  font-size: 13px;
   cursor: pointer;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -2px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  margin-bottom: -1px;
   transition: all .15s;
   font-family: inherit;
-  background: none;
-  border-top: none; border-left: none; border-right: none;
-  color: var(--muted);
+  background: #f3ecdf;
+  color: #6f614b;
+  border-radius: 8px 8px 0 0;
+  margin-right: 6px;
 }
-.tab:hover { color: var(--ink); }
-.tab.active { color: var(--ink); border-bottom-color: var(--red); font-weight: 600; }
+.tab:hover { color: var(--ink); background: #ece3d3; }
+.tab.active {
+  color: var(--ink);
+  border-color: var(--border);
+  background: #fffdfa;
+  font-weight: 700;
+}
 
 /* ── Copied flash ── */
 .copied-flash {
@@ -795,25 +1043,25 @@ body {
     line-height: 1.45;
     word-break: break-all;
   }
-  .apikey-bar {
-    padding: 10px 16px;
-    gap: 8px;
+  .topbar-actions .btn span { display: none; }
+  .workspace-shell {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 10px 12px 14px;
   }
-  .apikey-actions {
-    width: 100%;
-    margin-left: 0;
-    justify-content: space-between;
-  }
-  .content { padding: 16px; }
+  .workspace-rail { display: none; }
+  .content { padding: 0; }
   .mobile-project { display: flex; flex-direction: column; }
   .assets-grid { grid-template-columns: 1fr; }
   .storyboard-grid { grid-template-columns: 1fr; }
   .story-lr { grid-template-columns: 1fr; min-height: auto; }
   .story-toc { border-right: none; border-bottom: 1px solid var(--border); max-height: 40vh; }
+  .chapter-compare-grid { grid-template-columns: 1fr; }
+  .asset-workflow-board { grid-template-columns: 1fr 1fr; }
 
   .mobile-nav {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     position: fixed;
     left: 0; right: 0; bottom: 0;
     z-index: 120;
@@ -840,6 +1088,26 @@ body {
   .mobile-nav-item.active {
     color: #fff;
     background: #1e1e2e;
+  }
+}
+
+@media (max-width: 1200px) and (min-width: 769px) {
+  .workspace-shell {
+    grid-template-columns: minmax(0, 1fr) 260px;
+    gap: 12px;
+    padding: 12px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .storyboard-grid {
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  }
+}
+
+@media (min-width: 1680px) {
+  .storyboard-grid {
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
   }
 }
 
@@ -1042,13 +1310,14 @@ body {
 /* ── 剧本页左右布局 ── */
 .story-lr {
   display: grid;
-  grid-template-columns: 200px 1fr;
+  grid-template-columns: 220px 1fr;
   gap: 0;
   min-height: 600px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border: 1px solid #d8cdb6;
+  border-radius: 14px;
   overflow: hidden;
-  background: white;
+  background: linear-gradient(180deg, #fff 0%, #fffdf7 100%);
+  box-shadow: 0 10px 24px rgba(75, 51, 24, .07);
 }
 .story-toc {
   border-right: 1px solid var(--border);
@@ -1141,12 +1410,6 @@ body {
   font-size: 16px;
   font-weight: 700;
 }
-.chapter-view-toolbar {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  margin-left: auto;
-}
 .chapter-hint {
   width: 100%;
   font-size: 12px;
@@ -1157,7 +1420,20 @@ body {
   flex: 1;
 }
 
-/* ── 原文/剧本上下分布 ── */
+/* ── 原文/剧本对照 ── */
+.chapter-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: stretch;
+}
+.content-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: #fff;
+  min-height: 340px;
+}
 .content-section {
   margin-bottom: 20px;
 }
@@ -1183,17 +1459,58 @@ body {
   line-height: 1.95;
   color: #222;
   white-space: pre-wrap;
-  background: #fafff8;
+  background: #f8fff5;
   border-left: 3px solid #27ae60;
   padding: 12px 14px;
   border-radius: 0 6px 6px 0;
-  max-width: 980px;
+  max-width: 100%;
 }
 .content-original.is-muted {
   background: #f9f6ef;
   border-left: 3px solid #d8cfbc;
   padding: 12px 14px;
   border-radius: 0 6px 6px 0;
+}
+.content-original {
+  max-width: 100%;
+}
+
+.asset-workflow-board {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.workflow-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: #f8f5ed;
+}
+.workflow-item b {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.workflow-item p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.sheet-prompt-wrap {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8f5ed;
+  padding: 8px;
+}
+.sheet-prompt-wrap .label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
 }
 .adapt-banner {
   background: #fff8e1;
@@ -1266,114 +1583,6 @@ body {
   line-height: 1.3;
 }
 
-/* ── Pipeline Navigation ── */
-.pipeline-nav {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  margin-bottom: 24px;
-  padding: 16px;
-  background: var(--paper);
-  border-radius: 12px;
-  border: 1px solid var(--border);
-}
-.pipeline-stage {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 12px 16px;
-  min-width: 100px;
-  border: 2px solid var(--border);
-  border-radius: 8px;
-  background: white;
-  color: var(--text);
-  font-family: inherit;
-  cursor: pointer;
-  transition: all 0.2s;
-  position: relative;
-}
-.pipeline-stage:hover {
-  border-color: var(--gold);
-  background: var(--paper2);
-}
-.pipeline-stage.active {
-  border-color: var(--red);
-  background: var(--paper2);
-  font-weight: 600;
-}
-.pipeline-stage.completed {
-  border-color: var(--green);
-  color: var(--green);
-}
-.pipeline-stage.running {
-  border-color: var(--orange);
-  color: var(--orange);
-  animation: pulse 1.5s infinite;
-}
-.pipeline-stage.pending {
-  border-color: var(--border);
-  color: var(--muted);
-  opacity: 0.7;
-}
-@keyframes pulse {
-  0% { opacity: 1; }
-  50% { opacity: 0.6; }
-  100% { opacity: 1; }
-}
-.pipeline-stage-icon {
-  font-size: 20px;
-  margin-bottom: 6px;
-}
-.pipeline-stage-label {
-  font-size: 13px;
-  font-weight: 500;
-}
-.pipeline-stage-status {
-  position: absolute;
-  top: -8px;
-  right: -8px;
-  background: white;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  width: 20px;
-  height: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-}
-.pipeline-connector {
-  display: flex;
-  align-items: center;
-  margin: 0 8px;
-  position: relative;
-}
-.pipeline-line {
-  width: 40px;
-  height: 2px;
-  background: var(--border);
-}
-.pipeline-arrow {
-  margin-left: -12px;
-  color: var(--muted);
-  font-size: 14px;
-}
-@media (max-width: 768px) {
-  .pipeline-nav {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .pipeline-stage {
-    min-width: 80px;
-    padding: 8px 12px;
-  }
-  .pipeline-connector {
-    display: none;
-  }
-}
-
 /* ── Text Import Page ── */
 .upload-zone {
   border: 2px dashed var(--border);
@@ -1410,49 +1619,6 @@ body {
   border-radius: 8px;
 }
 
-/* ── Video Page ── */
-.videos-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 16px;
-}
-.video-card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-  background: white;
-}
-.video-thumb {
-  aspect-ratio: 16/9;
-  background: var(--paper2);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.video-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.video-placeholder {
-  font-size: 48px;
-  opacity: 0.5;
-}
-.video-info {
-  padding: 12px;
-}
-.video-info h4 {
-  margin: 0 0 6px;
-  font-size: 14px;
-}
-.video-info p {
-  margin: 0 0 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.text-warning {
-  color: var(--orange);
-}
 </style>
 </head>
 <body>
@@ -1743,7 +1909,39 @@ function getImageSlotUrl(images, category, itemId, slot = 'main') {
   return '';
 }
 
-function CopyBox({ text, label }) {
+function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
+  const aspect = normalizeOutputAspect(outputAspect);
+  const canvasHint = aspect === '9:16'
+    ? '竖版画幅 9:16，构图重心偏中上'
+    : '横版画幅 16:9，构图均衡偏左';
+  const frontHint = charPrompt?.views?.front || '';
+  const sideHint = charPrompt?.views?.side || '';
+  const backHint = charPrompt?.views?.back || '';
+
+  return [
+    `角色名：${char?.name || ''}`,
+    `角色设定：${char?.appearance || ''}`,
+    '',
+    '请生成一张“角色设定规范图”成品页，二维动漫风格，信息排布清晰，可用于动画制作参考。',
+    `画幅：${canvasHint}`,
+    '',
+    '版式要求：',
+    '1）左侧占整图约三分之一，放一张超大面部特写（眼鼻口清晰，表情自然）。',
+    '2）右侧占约三分之二，放全身正视图、侧视图、背视图，三视图同角色同服装同体型。',
+    '3）左下补充信息区：角色主配色板（头发、皮肤、服装主色/辅色）与简短标签。',
+    '4）底部局部细节区：关键饰品/身份识别物件特写。',
+    '5）右侧加入比例参考（人物与刻度或标准比例参照物同画面）。',
+    '6）纯净背景、清晰线稿、细节准确，禁止裁切肢体，禁止多余角色。',
+    '',
+    '补充要求：',
+    '请参考已有角色设定并保持人物一致性；整页不需要背景音乐相关元素；文本标注简洁中文。',
+    frontHint ? `正视图参考提示：${frontHint}` : '',
+    sideHint ? `侧视图参考提示：${sideHint}` : '',
+    backHint ? `背视图参考提示：${backHint}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+function CopyBox({ text, label, compact = false, hint = '点击复制' }) {
   const [copied, setCopied] = useState(false);
   function copy() {
     navigator.clipboard.writeText(text).then(() => {
@@ -1754,11 +1952,11 @@ function CopyBox({ text, label }) {
   return (
     <div>
       {label && <div className="vp-label">{label}</div>}
-      <div className="prompt-box" onClick={copy} style={{position:'relative'}}>
+      <div className={`prompt-box ${compact ? 'compact' : ''}`} onClick={copy} style={{position:'relative'}}>
         {text}
         {copied && <div className="copied-flash">✓ 已复制</div>}
       </div>
-      <div className="copy-hint">点击复制</div>
+      <div className="copy-hint">{hint}</div>
     </div>
   );
 }
@@ -1780,10 +1978,21 @@ const NAV = [
   { id: 'story', icon: '📖', label: '剧本创作' },
   { id: 'assets', icon: '🎨', label: '素材提取' },
   { id: 'storyboard', icon: '🎬', label: '分镜生成' },
-  { id: 'video', icon: '🎥', label: '视频生成' },
 ];
+const PIPELINE_IDS = ['text-import', 'story', 'assets', 'storyboard', 'video'];
 
-function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, onNewProject, onUploadScript }) {
+function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, onNewProject, onUploadScript, stageStatus = {} }) {
+  const statusIconMap = {
+    completed: '✓',
+    running: '⚙',
+    failed: '✕',
+    pending: '⏸',
+  };
+  const allStatus = PIPELINE_IDS.map(id => stageStatus[id] || 'pending');
+  const doneCount = allStatus.filter(s => s === 'completed').length;
+  const runningCount = allStatus.filter(s => s === 'running').length;
+  const failedCount = allStatus.filter(s => s === 'failed').length;
+
   return (
     <div className="sidebar">
       <div className="sidebar-logo">
@@ -1806,8 +2015,8 @@ function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, o
         <button className="btn-new-project" onClick={onNewProject}>＋ 新建项目</button>
         <button className="btn-upload-script" onClick={onUploadScript}>📄 上传剧本</button>
       </div>
-      {/* 导航已替换为顶部流水线视图
       <nav className="sidebar-nav">
+        <div className="sidebar-nav-title">Pipeline</div>
         {NAV.map(n => (
           <button
             key={n.id}
@@ -1816,10 +2025,19 @@ function Sidebar({ page, setPage, projects, currentProject, setCurrentProject, o
           >
             <span className="nav-icon">{n.icon}</span>
             {n.label}
+            <span className={`nav-status ${stageStatus[n.id] || 'pending'}`}>
+              {statusIconMap[stageStatus[n.id] || 'pending'] || '○'}
+            </span>
           </button>
         ))}
       </nav>
-      */}
+      <div className="sidebar-summary">
+        <h4>项目概览</h4>
+        <div className="sidebar-summary-row"><span>当前项目</span><b>{currentProject?.name || '未选择'}</b></div>
+        <div className="sidebar-summary-row"><span>已完成</span><b>{doneCount}/{PIPELINE_IDS.length}</b></div>
+        <div className="sidebar-summary-row"><span>进行中</span><b>{runningCount}</b></div>
+        <div className="sidebar-summary-row"><span>异常阶段</span><b>{failedCount}</b></div>
+      </div>
     </div>
   );
 }
@@ -1861,6 +2079,110 @@ function MobileNav({ page, setPage }) {
         </button>
       ))}
     </div>
+  );
+}
+
+function WorkspaceRail({
+  page,
+  setPage,
+  stageStatus = {},
+  apiKey,
+  imgApiKey,
+  videoApiKey,
+  videoApiEndpoint,
+  currentProject,
+  onOpenApiSettings,
+  onNewProject,
+  onUploadScript,
+}) {
+  const statusIconMap = {
+    completed: '✓',
+    running: '⚙',
+    failed: '✕',
+    pending: '⏸',
+  };
+  const stages = [
+    { id: 'text-import', icon: '📄', label: '文本导入' },
+    { id: 'story', icon: '📖', label: '剧本创作' },
+    { id: 'assets', icon: '🎨', label: '素材提取' },
+    { id: 'storyboard', icon: '🎬', label: '分镜/视频' },
+    { id: 'video', icon: '🎥', label: '视频状态' },
+  ];
+  const allStatus = PIPELINE_IDS.map(id => stageStatus[id] || 'pending');
+  const doneCount = allStatus.filter(s => s === 'completed').length;
+  const runningCount = allStatus.filter(s => s === 'running').length;
+
+  return (
+    <aside className="workspace-rail">
+      <div className="rail-card">
+        <div className="rail-card-head">模型连接</div>
+        <div className="rail-card-body">
+          <div className="rail-chip-grid">
+            <div className={`rail-chip ${apiKey ? 'ready' : ''}`}>
+              <b>文本模型</b>
+              <span>{apiKey ? '已连接' : '未配置'}</span>
+            </div>
+            <div className={`rail-chip ${imgApiKey ? 'ready' : ''}`}>
+              <b>图片模型</b>
+              <span>{imgApiKey ? '已连接' : '未配置'}</span>
+            </div>
+            <div className={`rail-chip ${(videoApiKey && videoApiEndpoint) ? 'ready' : ''}`}>
+              <b>视频模型</b>
+              <span>{(videoApiKey && videoApiEndpoint) ? '已连接' : '未配置'}</span>
+            </div>
+          </div>
+          <div className="rail-actions" style={{marginTop:'10px'}}>
+            <button className="btn btn-primary btn-sm" onClick={onOpenApiSettings}>
+              API 配置中心
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="rail-card">
+        <div className="rail-card-head">流水线进度</div>
+        <div className="rail-card-body">
+          <div className="rail-summary">
+            <span>已完成 {doneCount}/{PIPELINE_IDS.length}</span>
+            <span>进行中 {runningCount}</span>
+          </div>
+          <div className="rail-stage-list">
+            {stages.map(s => {
+              const isActive = page === s.id || (s.id === 'video' && page === 'storyboard');
+              const status = stageStatus[s.id] || 'pending';
+              return (
+                <button
+                  key={s.id}
+                  className={`rail-stage ${isActive ? 'active' : ''}`}
+                  onClick={() => setPage(s.id === 'video' ? 'storyboard' : s.id)}
+                >
+                  <span className="rail-stage-meta">
+                    <span>{s.icon}</span>
+                    <span>{s.label}</span>
+                  </span>
+                  <span className={`rail-stage-state ${status}`}>
+                    {statusIconMap[status] || '○'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <div className="rail-card">
+        <div className="rail-card-head">项目控制</div>
+        <div className="rail-card-body">
+          <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'10px'}}>
+            当前项目：{currentProject?.name || '未选择'}
+          </div>
+          <div className="rail-actions">
+            <button className="btn btn-ghost btn-sm" onClick={onUploadScript}>上传剧本</button>
+            <button className="btn btn-ghost btn-sm" onClick={onNewProject}>新建项目</button>
+          </div>
+        </div>
+      </div>
+    </aside>
   );
 }
 
@@ -2225,7 +2547,6 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
   const [adaptLoading, setAdaptLoading] = useState({});  // {chapter_index: bool}
   const [adaptAllLoading, setAdaptAllLoading] = useState(false);
   const [adaptProgress, setAdaptProgress] = useState('');
-  const [chapterViewMode, setChapterViewMode] = useState('original'); // original | script
   const adaptAllUnsubRef = useRef(null);
 
   const { startStoryStream, cancelStoryStream } = useStoryStream({
@@ -2282,16 +2603,6 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
       adaptAllUnsubRef.current = null;
     };
   }, []);
-
-  useEffect(() => {
-    const ch = story?.chapters?.[selectedChapter];
-    if (!ch) return;
-    setChapterViewMode(ch.is_adapted && ch.adapted_script ? 'script' : 'original');
-  }, [
-    selectedChapter,
-    story?.chapters?.[selectedChapter]?.is_adapted,
-    story?.chapters?.[selectedChapter]?.adapted_script
-  ]);
 
   const GENRES = ['玄幻', '都市', '科幻', '古风', '悬疑', '热血', '恋爱', '末世'];
 
@@ -2375,9 +2686,6 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
         if (ch) { ch.adapted_script = data.adapted_script; ch.is_adapted = true; }
         return next;
       });
-      if (currentCh?.index === chapterIndex) {
-        setChapterViewMode('script');
-      }
       toast('剧本化完成', 'success');
       onUpdated && onUpdated();
     } catch(e) { toast('提炼失败：' + e.message, 'error'); }
@@ -2527,7 +2835,7 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
                   <span style={{fontSize:'20px'}}>📋</span>
                   <div style={{flex:1}}>
                     <div style={{fontWeight:600,marginBottom:'2px'}}>检测为小说格式</div>
-                    <div>可逐章或批量提炼为影视剧本，提炼后可在「剧本视图 / 原文对照」间切换</div>
+                    <div>可逐章或批量提炼为影视剧本，提炼后将在同屏左右对照展示「原文 + 剧本」</div>
                   </div>
                   <button
                     className="btn btn-primary btn-sm"
@@ -2611,22 +2919,6 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
               <div className="story-chapter-view">
                 <div className="chapter-view-header">
                   <h3>第{currentCh.index}章 {currentCh.title}</h3>
-                  {currentCh.is_adapted && currentCh.adapted_script && (
-                    <div className="chapter-view-toolbar">
-                      <button
-                        className={`btn btn-sm ${chapterViewMode === 'script' ? 'btn-primary' : 'btn-ghost'}`}
-                        onClick={() => setChapterViewMode('script')}
-                      >
-                        剧本视图
-                      </button>
-                      <button
-                        className={`btn btn-sm ${chapterViewMode === 'original' ? 'btn-primary' : 'btn-ghost'}`}
-                        onClick={() => setChapterViewMode('original')}
-                      >
-                        原文对照
-                      </button>
-                    </div>
-                  )}
                   {storyType === '小说' && !currentCh.is_adapted && (
                     <button
                       className="btn btn-sm"
@@ -2646,22 +2938,18 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
 
                 <div className="chapter-view-body">
                   {currentCh.is_adapted && scriptText ? (
-                    <>
-                      {chapterViewMode === 'script' && (
-                        <div className="content-section">
-                          <div className="content-section-label">影视剧本</div>
-                          <div className="content-script">{scriptText}</div>
+                    <div className="chapter-compare-grid">
+                      <div className="content-panel">
+                        <div className="content-section-label">原文（小说）</div>
+                        <div className="content-original is-muted">
+                          {currentCh.original_content || currentCh.content}
                         </div>
-                      )}
-                      {chapterViewMode === 'original' && (
-                        <div className="content-section">
-                          <div className="content-section-label">原文（小说）</div>
-                          <div className="content-original is-muted">
-                            {currentCh.original_content || currentCh.content}
-                          </div>
-                        </div>
-                      )}
-                    </>
+                      </div>
+                      <div className="content-panel">
+                        <div className="content-section-label">影视剧本</div>
+                        <div className="content-script">{scriptText}</div>
+                      </div>
+                    </div>
                   ) : (
                     <div className="content-section">
                       <div className="content-section-label">内容</div>
@@ -2876,6 +3164,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   const [images, setImages] = useState({ characters: {}, scenes: {} });
   const [imageLocks, setImageLocks] = useState(project?.image_locks || { characters: {}, scenes: {} });
   const [genLoading, setGenLoading] = useState({});
+  const [sheetPromptExpanded, setSheetPromptExpanded] = useState({});
   const [outputAspect, setOutputAspect] = useState(
     normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
   );
@@ -2989,6 +3278,15 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     input.click();
   }
 
+  async function copyText(text, okMsg = '已复制') {
+    try {
+      await navigator.clipboard.writeText(String(text || ''));
+      toast(okMsg, 'success');
+    } catch (_) {
+      toast('复制失败', 'error');
+    }
+  }
+
   async function extract() {
     if (!apiKey) return toast('请先填写 API Key', 'error');
     if (!project?.story) return toast('请先在剧本页面生成剧本', 'error');
@@ -3097,6 +3395,32 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       toast('生图失败：' + e.message, 'error');
     }
     setGenLoading(g => ({...g, [key]: false}));
+  }
+
+  async function generateCharacterSheet(charId, promptText) {
+    if (!imgApiKey) return toast('请先填写即梦 API Key', 'error');
+    const key = `${charId}_sheet`;
+    setGenLoading(g => ({ ...g, [key]: true }));
+    try {
+      const res = await fetch(`${API}/api/images/generate-char-sheet`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          project_id: project.id,
+          character_id: charId,
+          prompt: promptText,
+          img_api_key: imgApiKey,
+          style_extra: project?.style?.base || '',
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '生图失败');
+      await loadImages();
+      toast('设定页已生成并写入主参考图', 'success');
+    } catch (e) {
+      toast('设定页生成失败：' + e.message, 'error');
+    }
+    setGenLoading(g => ({ ...g, [key]: false }));
   }
 
   // 生成场景图
@@ -3217,12 +3541,36 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
 
             {/* 角色列表 */}
             {tab === 'characters' && (
-              <div className="assets-grid">
-                {filteredChars.map(char => {
+              <>
+                <div className="asset-workflow-board">
+                  <div className="workflow-item">
+                    <b>1. 上传参考脸/人物</b>
+                    <p>先把你满意的参考图上传到「主参考」槽位，作为角色一致性锚点。</p>
+                  </div>
+                  <div className="workflow-item">
+                    <b>2. 生成设定页提示词</b>
+                    <p>系统按“三视图+脸部特写+细节区+比例尺”结构生成整页提示词，可直接复制。</p>
+                  </div>
+                  <div className="workflow-item">
+                    <b>3. 一键生成设定页</b>
+                    <p>点击「生成设定页」后直接写入主参考槽位，不必先拆分正侧背再合并。</p>
+                  </div>
+                  <div className="workflow-item">
+                    <b>4. 再做分镜锁定</b>
+                    <p>确认主参考后点击锁定，后续分镜和视频生成可稳定引用该角色形象。</p>
+                  </div>
+                </div>
+                <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'10px'}}>
+                  说明：当前「生成设定页」走的是同尺寸文生图接口；若你接入图生图模型，可直接复用这段设定页提示词 + 主参考图。
+                </div>
+
+                <div className="assets-grid">
+                  {filteredChars.map(char => {
                   const cp = charPrompts.find(p => p.character_id === char.id);
                   const activeView = activeViews[char.id] || 'front';
                   const VIEW_LABELS = { front: '正面', side: '侧面', back: '背面' };
                   const charNameSafe = char.name.replace(/\//g,'_').replace(/\\/g,'_').replace(/ /g,'_');
+                  const sheetPrompt = buildCharacterSheetPrompt(char, cp, outputAspect);
 
                   return (
                     <div className="asset-card" key={char.id}>
@@ -3247,7 +3595,11 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                                     >{VIEW_LABELS[v]}</button>
                                   ))}
                                 </div>
-                                <CopyBox text={cp.views?.[activeView] || ''} />
+                                <CopyBox
+                                  text={cp.views?.[activeView] || ''}
+                                  compact={true}
+                                  hint="点击复制（框内可滚动）"
+                                />
                                 <div style={{marginTop:'6px', display:'flex', gap:'5px', flexWrap:'wrap'}}>
                                   <button
                                     className="btn btn-ghost btn-sm"
@@ -3283,6 +3635,50 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                                       {genLoading[`${char.id}_all`] ? '⏳ 生成中...' : '⚡ 一键三视图'}
                                     </button>
                                   )}
+                                </div>
+
+                                <div className="sheet-prompt-wrap">
+                                  <div className="label">角色设定页提示词（单图）</div>
+                                  <div className="compact-actions">
+                                    <button
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() => copyText(sheetPrompt, '设定页提示词已复制')}
+                                    >
+                                      📋 复制提示词
+                                    </button>
+                                    <button
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() => setSheetPromptExpanded(prev => ({ ...prev, [char.id]: !prev[char.id] }))}
+                                    >
+                                      {sheetPromptExpanded[char.id] ? '收起预览' : '预览提示词'}
+                                    </button>
+                                  </div>
+                                  {sheetPromptExpanded[char.id] && (
+                                    <div style={{marginTop:'6px'}}>
+                                      <CopyBox
+                                        text={sheetPrompt}
+                                        compact={true}
+                                        hint="点击复制（框内可滚动）"
+                                      />
+                                    </div>
+                                  )}
+                                  <div style={{marginTop:'6px', display:'flex', gap:'6px', flexWrap:'wrap'}}>
+                                    <button
+                                      className="btn btn-sm"
+                                      disabled={!imgApiKey || genLoading[`${char.id}_sheet`]}
+                                      onClick={() => generateCharacterSheet(char.id, sheetPrompt)}
+                                      style={{
+                                        background: genLoading[`${char.id}_sheet`]
+                                          ? '#666'
+                                          : 'linear-gradient(135deg,#7d2f2f,#b45f06)',
+                                        color:'white',
+                                        border:'none'
+                                      }}
+                                      title="按三视图设定页版式，直接生成到主参考图槽位"
+                                    >
+                                      {genLoading[`${char.id}_sheet`] ? '⏳ 生成中...' : '🧩 生成设定页'}
+                                    </button>
+                                  </div>
                                 </div>
                               </>
                             )}
@@ -3332,8 +3728,9 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                  })}
+                </div>
+              </>
             )}
 
             {/* 场景列表 */}
@@ -4514,57 +4911,9 @@ function StoryboardPage({
 }
 
 // ─────────────────────────────────────────────────────
-// PIPELINE NAVIGATION
-// ─────────────────────────────────────────────────────
-function PipelineNav({ currentStage, setStage, stageStatus }) {
-  const stages = [
-    { id: 'text-import', label: '文本导入', icon: '📄' },
-    { id: 'story', label: '剧本', icon: '📖' },
-    { id: 'assets', label: '素材', icon: '🎨' },
-    { id: 'storyboard', label: '分镜', icon: '🎬' },
-    { id: 'video', label: '视频', icon: '🎥' },
-  ];
-
-  const getStatusIcon = (status) => {
-    switch (status) {
-      case 'completed': return '✓';
-      case 'running': return '⚙';
-      case 'pending': return '⏸';
-      default: return '○';
-    }
-  };
-
-  return (
-    <div className="pipeline-nav">
-      {stages.map((stage, index) => (
-        <React.Fragment key={stage.id}>
-          <button
-            className={`pipeline-stage ${currentStage === stage.id ? 'active' : ''} ${stageStatus[stage.id] || 'pending'}`}
-            onClick={() => setStage(stage.id)}
-            title={stage.label}
-          >
-            <span className="pipeline-stage-icon">{stage.icon}</span>
-            <span className="pipeline-stage-label">{stage.label}</span>
-            <span className="pipeline-stage-status">
-              {getStatusIcon(stageStatus[stage.id] || 'pending')}
-            </span>
-          </button>
-          {index < stages.length - 1 && (
-            <div className="pipeline-connector">
-              <div className="pipeline-line"></div>
-              <div className="pipeline-arrow">→</div>
-            </div>
-          )}
-        </React.Fragment>
-      ))}
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────
 // PAGE: 文本导入
 // ─────────────────────────────────────────────────────
-function TextImportPage({ project, apiKey, toast, onUpdated }) {
+function TextImportPage({ project, apiKey, toast, onUpdated, onGoStory }) {
   const [uploading, setUploading] = useState(false);
 
   const handleFileUpload = async (file) => {
@@ -4574,7 +4923,7 @@ function TextImportPage({ project, apiKey, toast, onUpdated }) {
     formData.append('file', file);
     formData.append('api_key', apiKey);
     try {
-      const res = await fetch(`${API}/api/projects/upload-script`, {
+      const res = await fetch(`${API}/api/story/upload-script`, {
         method: 'POST',
         body: formData,
       });
@@ -4646,101 +4995,10 @@ function TextImportPage({ project, apiKey, toast, onUpdated }) {
           <div className="card-body">
             <div className="story-preview">
               <h4>{project.story.title}</h4>
-              <p>{project.story.summary}</p>
-              <button className="btn btn-primary" onClick={() => window.location.hash = 'story'}>
+              <p>{project.story.summary || project.story.synopsis || ''}</p>
+              <button className="btn btn-primary" onClick={() => onGoStory && onGoStory()}>
                 进入剧本页面编辑
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────
-// PAGE: 视频生成
-// ─────────────────────────────────────────────────────
-function VideoPage({ project, apiKey, videoApiKey, videoApiEndpoint, videoStatusEndpoint, toast, onUpdated }) {
-  const [videos, setVideos] = useState(project?.video_results || []);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (project?.video_results) setVideos(project.video_results);
-  }, [project]);
-
-  const handleGenerateAll = async () => {
-    if (!project?.storyboard?.frames?.length) {
-      toast('请先生成分镜', 'error');
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetch(`${API}/api/videos/generate-all`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: project.id, api_key: apiKey, video_api_key: videoApiKey })
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      toast('已开始生成所有分镜视频', 'success');
-      if (onUpdated) onUpdated();
-    } catch (e) {
-      toast('生成失败: ' + e.message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="page">
-      <div className="section-header">
-        <h2>🎥 视频生成</h2>
-        <div className="section-divider" />
-        {videos.length > 0 && <span className="status-badge status-done">{videos.length}个视频已生成</span>}
-      </div>
-
-      <div className="card">
-        <div className="card-header"><span className="step-num">1</span>批量生成视频</div>
-        <div className="card-body">
-          <p>为故事板中的每个分镜生成视频。需要配置视频 API。</p>
-          <button
-            className="btn btn-primary"
-            onClick={handleGenerateAll}
-            disabled={loading || !project?.storyboard?.frames?.length}
-          >
-            {loading ? '生成中...' : '🎬 生成所有分镜视频'}
-          </button>
-          {!videoApiKey && (
-            <p className="text-warning" style={{ marginTop: '12px' }}>
-              请先在 API 配置中心设置视频 API Key。
-            </p>
-          )}
-        </div>
-      </div>
-
-      {videos.length > 0 && (
-        <div className="card">
-          <div className="card-header"><span className="step-num">2</span>生成的视频</div>
-          <div className="card-body">
-            <div className="videos-grid">
-              {videos.map((video, idx) => (
-                <div className="video-card" key={idx}>
-                  <div className="video-thumb">
-                    {video.thumbnail_url ? (
-                      <img src={video.thumbnail_url} alt={`视频 ${idx + 1}`} />
-                    ) : (
-                      <div className="video-placeholder">🎥</div>
-                    )}
-                  </div>
-                  <div className="video-info">
-                    <h4>分镜 {video.frame_index + 1}</h4>
-                    <p>状态: {video.status}</p>
-                    <p>时长: {video.duration}s</p>
-                    <a href={video.download_url} target="_blank" rel="noreferrer">下载</a>
-                  </div>
-                </div>
-              ))}
             </div>
           </div>
         </div>
@@ -4829,7 +5087,6 @@ function App() {
     story: '剧本创作',
     assets: '素材提取 & 提示词',
     storyboard: '分镜生成',
-    video: '视频生成',
   };
 
   // 合并 meta 和 data，确保 id 始终存在
@@ -4935,13 +5192,14 @@ function App() {
         setPage={setPage}
         projects={projects}
         currentProject={currentProjectMeta}
+        stageStatus={stageStatus}
         setCurrentProject={meta => { setCurrentProjectMeta(meta); setProjectData(null); }}
         onNewProject={() => setShowNewProject(true)}
         onUploadScript={() => setShowUploadScript(true)}
       />
       <div className="main">
         <div className="topbar">
-          <div>
+          <div className="topbar-left">
             <div className="topbar-title">{PAGE_TITLES[page]}</div>
             {currentProjectMeta && (
               <div className="topbar-subtitle">
@@ -4949,28 +5207,9 @@ function App() {
               </div>
             )}
           </div>
-        </div>
-        {currentProjectMeta && (
-          <PipelineNav
-            currentStage={page}
-            setStage={setPage}
-            stageStatus={stageStatus}
-          />
-        )}
-        <div className="apikey-bar">
-          <span className={`api-chip ${apiKey ? 'ready' : ''}`}>
-            <b>文本模型</b> {apiKey ? '已配置' : '未配置'}
-          </span>
-          <span className={`api-chip ${imgApiKey ? 'ready' : ''}`}>
-            <b>图片模型</b> {imgApiKey ? '已配置' : '未配置'}
-          </span>
-          <span className={`api-chip ${videoApiKey && videoApiEndpoint ? 'ready' : ''}`}>
-            <b>视频模型</b> {videoApiKey && videoApiEndpoint ? '已配置' : '未配置'}
-          </span>
-          <div className="apikey-actions">
-            <span className="api-legend">配置一次，三页共用</span>
+          <div className="topbar-actions">
             <button className="btn btn-ghost btn-sm" onClick={() => setShowApiSettings(true)}>
-              API 配置中心
+              <span>模型配置</span> ⚙️
             </button>
           </div>
         </div>
@@ -4981,47 +5220,63 @@ function App() {
           onNewProject={() => setShowNewProject(true)}
           onUploadScript={() => setShowUploadScript(true)}
         />
-        <div className="content">
-          {!currentProjectMeta ? (
-            <div className="empty-state" style={{paddingTop:'120px'}}>
-              <div className="empty-icon">📁</div>
-              <h3>先选择或新建一个项目</h3>
-              <p style={{marginBottom:'20px'}}>所有创作内容将按项目保存在本地</p>
-              <button className="btn btn-primary" onClick={() => setShowNewProject(true)}>＋ 新建项目</button>
+        <div className="workspace-shell">
+          <div className="workspace-main">
+            <div className="content">
+              {!currentProjectMeta ? (
+                <div className="empty-state" style={{paddingTop:'120px'}}>
+                  <div className="empty-icon">📁</div>
+                  <h3>先选择或新建一个项目</h3>
+                  <p style={{marginBottom:'20px'}}>所有创作内容将按项目保存在本地</p>
+                  <button className="btn btn-primary" onClick={() => setShowNewProject(true)}>＋ 新建项目</button>
+                </div>
+              ) : (
+                <>
+                  {page === 'text-import' && (
+                    <TextImportPage
+                      {...commonProps}
+                      onUpdated={refreshProject}
+                      onGoStory={() => setPage('story')}
+                    />
+                  )}
+                  {page === 'story' && <StoryPage {...commonProps} onUpdated={refreshProject} />}
+                  {page === 'assets' && (
+                    <AssetsPage
+                      {...commonProps}
+                      imgApiKey={imgApiKey}
+                      onOpenApiSettings={() => setShowApiSettings(true)}
+                      onUpdated={refreshProject}
+                    />
+                  )}
+                  {page === 'storyboard' && (
+                    <StoryboardPage
+                      {...commonProps}
+                      videoApiKey={videoApiKey}
+                      videoApiEndpoint={videoApiEndpoint}
+                      videoStatusEndpoint={videoStatusEndpoint}
+                      seedanceModelId={seedanceModelId}
+                      wanModelId={wanModelId}
+                      onUpdated={refreshProject}
+                    />
+                  )}
+                </>
+              )}
             </div>
-          ) : (
-            <>
-              {page === 'text-import' && <TextImportPage {...commonProps} onUpdated={refreshProject} />}
-              {page === 'story' && <StoryPage {...commonProps} onUpdated={refreshProject} />}
-              {page === 'assets' && (
-                <AssetsPage
-                  {...commonProps}
-                  imgApiKey={imgApiKey}
-                  onOpenApiSettings={() => setShowApiSettings(true)}
-                  onUpdated={refreshProject}
-                />
-              )}
-              {page === 'storyboard' && (
-                <StoryboardPage
-                  {...commonProps}
-                  videoApiKey={videoApiKey}
-                  videoApiEndpoint={videoApiEndpoint}
-                  videoStatusEndpoint={videoStatusEndpoint}
-                  seedanceModelId={seedanceModelId}
-                  wanModelId={wanModelId}
-                  onUpdated={refreshProject}
-                />
-              )}
-              {page === 'video' && (
-                <VideoPage
-                  {...commonProps}
-                  videoApiKey={videoApiKey}
-                  videoApiEndpoint={videoApiEndpoint}
-                  videoStatusEndpoint={videoStatusEndpoint}
-                  onUpdated={refreshProject}
-                />
-              )}
-            </>
+          </div>
+          {currentProjectMeta && (
+            <WorkspaceRail
+              page={page}
+              setPage={setPage}
+              stageStatus={stageStatus}
+              apiKey={apiKey}
+              imgApiKey={imgApiKey}
+              videoApiKey={videoApiKey}
+              videoApiEndpoint={videoApiEndpoint}
+              currentProject={currentProjectMeta}
+              onOpenApiSettings={() => setShowApiSettings(true)}
+              onNewProject={() => setShowNewProject(true)}
+              onUploadScript={() => setShowUploadScript(true)}
+            />
           )}
         </div>
       </div>
