@@ -1627,11 +1627,27 @@ async def generate_asset_images(req: GenerateAssetRequest):
         aspect_instruction = "竖屏构图，画幅9:16" if output_aspect == "9:16" else "横屏构图，画幅16:9"
         prompt_used = f"{aspect_instruction}，{prompt_used}"
 
+    # 解析参考图列表（前端可能传 base64 data URI 或本地相对路径）
+    ref_images_list = [
+        {"url": ri.url, "role": ri.role, "weight": ri.weight}
+        for ri in (req.recipe.ref_images or [])
+        if ri.url
+    ]
+
     results = []
     for _ in range(batch_size):
         result_id = f"result_{uuid.uuid4().hex[:8]}"
         try:
-            img_bytes = await _call_dreamina(prompt_used, req.img_api_key, width=w, height=h)
+            img_bytes = await _call_dreamina(
+                prompt_used,
+                req.img_api_key,
+                width=w,
+                height=h,
+                ref_images=ref_images_list if ref_images_list else None,
+                workflow_type=workflow_type,
+                strength=float(req.recipe.strength or 0.75),
+                project_id=req.project_id,
+            )
             filename = generate_asset_filename(
                 project_id=req.project_id,
                 entity_id=req.entity_id,
@@ -2022,6 +2038,97 @@ async def compose_asset_group(group_id: str, project_id: str, entity_id: str = "
 # ════════════════════════════════════════════════════
 # 图片管理
 # ════════════════════════════════════════════════════
+# 参考图上传（工作台专用，临时存储，不入资产库）
+# ════════════════════════════════════════════════════
+
+@app.post("/api/images/upload-ref")
+async def upload_ref_image(
+    project_id: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """
+    工作台参考图上传。
+    存入 projects/{id}/ref_temp/ 目录，返回可访问的 URL。
+    不写入资产库，仅供当前会话使用。
+    """
+    _ensure_project_exists(project_id)
+    ext = Path(file.filename or "ref.png").suffix.lower() or ".png"
+    filename = f"ref_{uuid.uuid4().hex[:10]}{ext}"
+    save_dir = PROJECTS_DIR / project_id / "ref_temp"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    (save_dir / filename).write_bytes(await file.read())
+    url = f"/images/{project_id}/ref_temp/{filename}"
+    return {"ok": True, "url": url, "filename": filename}
+
+
+# ── 调整提示词再生成（复用已有会话的配方，替换提示词）──
+
+class RegenerateWithPromptRequest(BaseModel):
+    project_id: str
+    entity_id: str
+    session_id: str
+    result_id: str
+    img_api_key: str
+    new_prompt: str
+    batch_size: int = 4
+    asset_type: str = ""
+    outfit_label: str = ""
+
+
+@app.post("/api/images/regenerate-with-prompt")
+async def regenerate_with_prompt(req: RegenerateWithPromptRequest):
+    """
+    基于已有会话的 recipe（保留参考图、参数等），只替换提示词，重新生成。
+    """
+    if not req.new_prompt.strip():
+        raise HTTPException(400, "new_prompt 不能为空")
+
+    assets = _load_assets_library(req.project_id, persist=True)
+    _, session, _ = _find_generation_result(
+        assets, req.entity_id, req.session_id, req.result_id
+    )
+    if not session:
+        raise HTTPException(404, f"未找到 session：{req.session_id}")
+
+    raw_recipe = session.get("recipe") or {}
+    workflow_type = (
+        raw_recipe.get("workflow_type") or session.get("workflow_type") or "text_driven"
+    ).strip()
+
+    recipe = GenerationRecipe(
+        workflow_type=workflow_type,
+        ref_images=[
+            GenerationRefImage(**x)
+            for x in (raw_recipe.get("ref_images") or [])
+            if isinstance(x, dict) and x.get("url")
+        ],
+        prompt=req.new_prompt.strip(),
+        constraint_prompt=raw_recipe.get("constraint_prompt", ""),
+        negative_prompt=raw_recipe.get("negative_prompt", ""),
+        seed=raw_recipe.get("seed"),
+        cfg_scale=float(raw_recipe.get("cfg_scale", 7.5)),
+        strength=float(raw_recipe.get("strength", 0.75)),
+        lock_face=bool(raw_recipe.get("lock_face", True)),
+        lock_body_proportion=bool(raw_recipe.get("lock_body_proportion", True)),
+        lock_skin=bool(raw_recipe.get("lock_skin", True)),
+        lock_hairstyle=bool(raw_recipe.get("lock_hairstyle", False)),
+    )
+
+    return await generate_asset_images(
+        GenerateAssetRequest(
+            project_id=req.project_id,
+            entity_id=req.entity_id,
+            asset_type=req.asset_type or session.get("asset_type") or "R",
+            outfit_label=req.outfit_label or session.get("outfit_label") or "",
+            recipe=recipe,
+            img_api_key=req.img_api_key,
+            batch_size=max(1, min(12, int(req.batch_size or 1))),
+            source_note=f"adjusted_prompt_from:{req.session_id}",
+        )
+    )
+
+
+# ════════════════════════════════════════════════════
 
 @app.post("/api/images/upload")
 async def upload_image(
@@ -2161,15 +2268,116 @@ async def lock_reference_image(req: LockReferenceImageRequest):
 # 即梦生图
 # ════════════════════════════════════════════════════
 
-async def _call_dreamina(prompt: str, img_api_key: str, width: int = 768, height: int = 1024) -> bytes:
+async def _url_to_base64(url: str, project_id: str = "") -> str:
+    """将本地或远程图片URL转为base64字符串"""
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if u.startswith("data:"):
+        # 已经是 data URI，提取 base64 部分
+        if ";base64," in u:
+            return u.split(";base64,", 1)[1]
+        return ""
+    if u.startswith("/images/"):
+        rel = u[len("/images/"):]
+        local_path = (PROJECTS_DIR / rel).resolve()
+        if local_path.exists():
+            content = local_path.read_bytes()
+            return base64.b64encode(content).decode("ascii")
+        return ""
+    if u.startswith("http://") or u.startswith("https://"):
+        import httpx as _httpx
+        try:
+            async with _httpx.AsyncClient(timeout=30.0) as client:
+                r = await client.get(u)
+            if r.status_code < 400:
+                return base64.b64encode(r.content).decode("ascii")
+        except Exception:
+            pass
+    return ""
+
+
+async def _call_dreamina(
+    prompt: str,
+    img_api_key: str,
+    width: int = 768,
+    height: int = 1024,
+    ref_images: list = None,
+    workflow_type: str = "text_driven",
+    strength: float = 0.75,
+    project_id: str = "",
+) -> bytes:
+    """
+    调用即梦API生图。
+    - text_driven: 纯文生图，忽略ref_images
+    - img2img: 图生图，使用第一张ref_image作为参考
+    - outfit_swap: 换装，使用即梦多参考图（垫图）功能
+    """
     import httpx as _httpx
-    url = "https://visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31"
+
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {img_api_key}"}
+
+    # ── 换装模式 / img2img：使用即梦图生图接口 ──
+    if workflow_type in {"img2img", "outfit_swap"} and ref_images:
+        # 即梦图生图接口
+        url = "https://visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31"
+        # 取第一张作为主参考（人物图）
+        primary_ref = ref_images[0] if ref_images else None
+        primary_b64 = ""
+        if primary_ref:
+            ref_url = primary_ref.get("url", "") if isinstance(primary_ref, dict) else ""
+            primary_b64 = await _url_to_base64(ref_url, project_id)
+
+        if primary_b64:
+            # 图生图模式
+            payload = {
+                "req_key": "img2img_v1_L",
+                "prompt": prompt,
+                "binary_data_base64": [primary_b64],
+                "width": width,
+                "height": height,
+                "strength": max(0.1, min(1.0, float(strength or 0.75))),
+                "use_sr": True,
+                "return_url": False,
+                "logo_info": {"add_logo": False},
+            }
+            # 换装模式：如果有第二张图（服装参考），追加到binary_data_base64
+            if workflow_type == "outfit_swap" and len(ref_images) >= 2:
+                secondary_refs = []
+                for ri in ref_images[1:4]:  # 最多3张额外参考
+                    ri_url = ri.get("url", "") if isinstance(ri, dict) else ""
+                    ri_b64 = await _url_to_base64(ri_url, project_id)
+                    if ri_b64:
+                        secondary_refs.append(ri_b64)
+                if secondary_refs:
+                    payload["binary_data_base64"].extend(secondary_refs)
+                    # 换装用多图融合接口
+                    payload["req_key"] = "multi_img_edit_v1"
+
+            async with _httpx.AsyncClient(timeout=120.0) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+            resp_data = resp.json()
+            if resp_data.get("code") == 10000:
+                data_section = resp_data.get("data", {})
+                b64_list = data_section.get("binary_data_base64", [])
+                img_urls = data_section.get("image_urls", [])
+                if b64_list:
+                    return base64.b64decode(b64_list[0])
+                elif img_urls:
+                    async with _httpx.AsyncClient(timeout=60.0) as client:
+                        r = await client.get(img_urls[0])
+                    return r.content
+            # 图生图失败时降级到文生图
+            logger.warning(f"图生图API返回错误，降级到文生图: {resp_data.get('message', '')}")
+
+    # ── 文生图模式（默认）──
+    url = "https://visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31"
     payload = {
         "req_key": "high_aes_general_v21_L",
         "prompt": prompt,
         "model_version": "general_v2.1_L",
-        "width": width, "height": height,
+        "width": width,
+        "height": height,
         "use_sr": True,
         "return_url": False,
         "logo_info": {"add_logo": False},

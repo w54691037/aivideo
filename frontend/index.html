@@ -3980,7 +3980,9 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
           recipe: {
             workflow_type: wbWorkflowType,
             prompt: wbPrompt.trim(),
-            constraint_prompt: wbConstraintPrompt,
+            constraint_prompt: wbWorkflowType === 'outfit_swap'
+              ? buildConstraintFromLocks(wbLockOptions, wbConstraintPrompt)
+              : wbConstraintPrompt,
             negative_prompt: wbNegativePrompt,
             ref_images: wbRefImages.map(img => ({
               url: img.url,
@@ -4067,11 +4069,12 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   async function uploadReferenceImage(file) {
     setWbRefUploading(true);
     try {
+      // 使用专用参考图上传接口（存入 ref_temp 目录，不入资产库）
       const formData = new FormData();
-      formData.append('image', file);
+      formData.append('file', file);
       formData.append('project_id', project.id);
 
-      const res = await fetch(`${API}/api/images/upload`, {
+      const res = await fetch(`${API}/api/images/upload-ref`, {
         method: 'POST',
         body: formData,
       });
@@ -4079,7 +4082,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
       if (!res.ok) throw new Error(data.detail || '上传失败');
 
       const newImage = {
-        id: data.id || Date.now().toString(),
+        id: Date.now().toString(),
         url: data.url,
         weight: 1.0,
         role: 'reference'
@@ -4117,9 +4120,12 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   // 获取实体可用的装扮标签
   async function fetchOutfitOptions(entityId) {
     try {
-      // 从现有会话中提取装扮标签
-      const entity = wbEntities.find(e => e.id === entityId);
-      const sessions = entity?.sessions || [];
+      // 直接从 assetLibrary 读取，避免闭包捕获旧的 wbEntities
+      const chars = assetLibrary?.characters || [];
+      const scenes = assetLibrary?.scenes || [];
+      const allEntities = [...chars, ...scenes];
+      const entity = allEntities.find(e => e?.id === entityId);
+      const sessions = entity?.generation_sessions || [];
       const outfits = new Set();
 
       sessions.forEach(session => {
@@ -4171,6 +4177,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   async function regenerateWithModifiedPrompt(sessionId, resultId, newPrompt) {
     if (!imgApiKey) return toast('请先填写图片 API Key', 'error');
     if (!newPrompt.trim()) return toast('请输入新的提示词', 'error');
+    if (!wbEntityId) return toast('请先选择实体', 'error');
 
     try {
       const res = await fetch(`${API}/api/images/regenerate-with-prompt`, {
@@ -4178,15 +4185,19 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: project.id,
+          entity_id: wbEntityId,
           session_id: sessionId,
           result_id: resultId,
           img_api_key: imgApiKey,
           new_prompt: newPrompt.trim(),
+          batch_size: Math.max(1, Math.min(12, Number(wbBatchSize) || 1)),
+          asset_type: wbAssetType || 'R',
+          outfit_label: wbOutfit || '',
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || '调整提示词再生成失败');
-      toast('调整提示词再生成成功', 'success');
+      toast(`调整提示词再生成成功，共 ${data.results?.length || 0} 张`, 'success');
       await loadAssetLibrary();
       onUpdated && onUpdated();
     } catch (e) {
@@ -4219,16 +4230,25 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     }
   }
 
-  // 生成约束提示词预览
-  function generateConstraintPreview() {
-    const parts = [];
-    if (wbLockOptions.lock_face) parts.push('保持人脸一致');
-    if (wbLockOptions.lock_body_proportion) parts.push('保持身材比例');
-    if (wbLockOptions.lock_skin) parts.push('保持肤质');
-    if (wbLockOptions.lock_hairstyle) parts.push('保持发型');
-    if (wbConstraintPrompt.trim()) parts.push(wbConstraintPrompt.trim());
+  // 根据 lockOptions 生成约束提示词（中英双语，直接发给后端）
+  function buildConstraintFromLocks(opts, extra) {
+    const cnParts = [];
+    const enParts = [];
+    if (opts.lock_face) { cnParts.push('人脸特征'); enParts.push('same face identity'); }
+    if (opts.lock_skin) { cnParts.push('肤质'); enParts.push('same skin texture'); }
+    if (opts.lock_body_proportion) { cnParts.push('身材头身比'); enParts.push('same body proportion'); }
+    if (opts.lock_hairstyle) { cnParts.push('发型'); enParts.push('same hairstyle'); }
+    const base = cnParts.length > 0
+      ? `保持图1${cnParts.join('、')}不变，换图2装扮，${enParts.join(', ')}`
+      : '';
+    const extraText = (extra || '').trim();
+    if (base && extraText) return `${base}，${extraText}`;
+    return base || extraText;
+  }
 
-    return parts.length > 0 ? parts.join('，') : '无约束';
+  // 生成约束提示词预览（UI 显示用）
+  function generateConstraintPreview() {
+    return buildConstraintFromLocks(wbLockOptions, wbConstraintPrompt) || '无约束';
   }
 
   const chars = assets?.characters || [];
@@ -4359,7 +4379,11 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                     {wbRefImages.map((img, index) => (
                       <div key={img.id || index} className="ref-image-item">
                         {img.url ? (
-                          <img src={img.url.startsWith('http') ? img.url : `${API}${img.url}`} alt={`参考图${index + 1}`} className="ref-image-thumb" />
+                          <img src={
+                            img.url.startsWith('http') || img.url.startsWith('data:')
+                              ? img.url
+                              : `${API}${img.url}`
+                          } alt={`参考图${index + 1}`} className="ref-image-thumb" />
                         ) : (
                           <div style={{height:'80px', display:'grid', placeItems:'center', background:'var(--paper)', color:'var(--muted)'}}>
                             <span>图片加载中</span>
@@ -4602,7 +4626,32 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                      '图生图参数'}
                   </div>
                   {wbWorkflowType === 'text_driven' && (
-                    <textarea value={wbConstraintPrompt} onChange={e => setWbConstraintPrompt(e.target.value)} placeholder="约束提示词（中文）..." rows={2} style={{width:'100%', fontSize:'11px', resize:'vertical'}} />
+                    <textarea
+                      value={wbConstraintPrompt}
+                      onChange={e => setWbConstraintPrompt(e.target.value)}
+                      placeholder="额外约束提示词（可选，中文）..."
+                      rows={2}
+                      style={{width:'100%', fontSize:'11px', resize:'vertical'}}
+                    />
+                  )}
+                  {wbWorkflowType === 'outfit_swap' && (
+                    <div>
+                      <div style={{
+                        background:'var(--paper)', borderRadius:'6px', padding:'8px',
+                        fontSize:'11px', color:'var(--ink)', marginBottom:'6px',
+                        border:'1px solid var(--border)', lineHeight:'1.6'
+                      }}>
+                        <div style={{color:'var(--muted)', fontSize:'10px', marginBottom:'3px'}}>自动生成约束词（由上方锁定项决定）：</div>
+                        {buildConstraintFromLocks(wbLockOptions, '') || '请勾选锁定项'}
+                      </div>
+                      <textarea
+                        value={wbConstraintPrompt}
+                        onChange={e => setWbConstraintPrompt(e.target.value)}
+                        placeholder="额外补充约束（可选，会追加到自动生成的约束词后面）..."
+                        rows={2}
+                        style={{width:'100%', fontSize:'11px', resize:'vertical'}}
+                      />
+                    </div>
                   )}
                   {wbWorkflowType === 'outfit_swap' && (
                     <div>
@@ -4683,7 +4732,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                   <button className="btn btn-primary" disabled={wbGenLoading || !imgApiKey} onClick={generateWorkbenchSession}>
                     {wbGenLoading ? '⏳ 生成中...' : '🎯 生成候选图'}
                   </button>
-                  <button className="btn btn-secondary" onClick={() => toast('请在会话历史中选择一个结果，点击"调整"按钮', 'info')}>
+                  <button className="btn btn-ghost" onClick={() => toast('请在下方会话历史中选择一个结果，点击"调整"按钮', 'info')}>
                     ✏️ 调整提示词再生成
                   </button>
                   <button className="btn btn-ghost" onClick={() => {
