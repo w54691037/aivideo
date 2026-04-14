@@ -13,10 +13,12 @@ from pathlib import Path
 
 ROOT_DIR     = Path(__file__).parent
 BACKEND_DIR  = ROOT_DIR / "backend"
-FRONTEND     = ROOT_DIR / "frontend" / "index.html"
 PROJECTS_DIR = ROOT_DIR / "projects"
 VENV_DIR     = BACKEND_DIR / "venv"
 BACKEND_URL  = "http://localhost:8000"
+FRONTEND_URL = f"{BACKEND_URL}/app/index.html"
+FRONTEND_BUNDLE = ROOT_DIR / "frontend" / "dist" / "app.bundle.js"
+FRONTEND_BUILD_SCRIPT = ROOT_DIR / "scripts" / "build_frontend_bundle.sh"
 PORT         = 8000
 LOCK_API_PATH = "/api/image-locks/reference"
 
@@ -95,7 +97,7 @@ def wait_for_backend(timeout=30):
 
 
 def open_browser():
-    webbrowser.open(FRONTEND.as_uri())
+    webbrowser.open(f"{FRONTEND_URL}?_v={int(time.time())}")
 
 
 def acquire_single_instance_lock():
@@ -147,8 +149,27 @@ def _show_error(msg):
         print(f"[错误] {msg}", file=sys.stderr)
 
 
+def ensure_frontend_bundle():
+    if FRONTEND_BUNDLE.exists():
+        return True
+    if not FRONTEND_BUILD_SCRIPT.exists():
+        _show_error(f"前端资源缺失：{FRONTEND_BUNDLE}，且未找到构建脚本。")
+        return False
+    try:
+        subprocess.check_call([str(FRONTEND_BUILD_SCRIPT)], cwd=str(ROOT_DIR))
+    except Exception as e:
+        _show_error(f"前端预编译失败：{e}")
+        return False
+    if not FRONTEND_BUNDLE.exists():
+        _show_error(f"前端预编译后仍未找到资源：{FRONTEND_BUNDLE}")
+        return False
+    return True
+
+
 def start_backend():
     global _backend_proc
+    if not ensure_frontend_bundle():
+        return
     if is_port_open(PORT):
         if backend_supports_lock_api():
             return
@@ -303,6 +324,9 @@ def main():
         )
         return
 
+    # 后端就绪后自动打开前端页面
+    open_browser()
+
     # 托盘属于增强能力，失败时自动降级，不影响主流程。
     try:
         import pystray
@@ -339,7 +363,7 @@ if __name__ == "__main__":
         import ctypes
         ctypes.windll.kernel32.CreateMutexW(None, False, "MangaAIStudio_Lock")
         if ctypes.windll.kernel32.GetLastError() == 183:
-            webbrowser.open(FRONTEND.as_uri())
+            webbrowser.open(FRONTEND_URL)
             sys.exit(0)
 
     # macOS / Linux 单实例检测

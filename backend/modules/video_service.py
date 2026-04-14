@@ -21,7 +21,7 @@ import base64
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlparse
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 import httpx
 
@@ -208,11 +208,18 @@ class VideoTask:
         self.error        = ""
         self.created_at   = datetime.now().isoformat(timespec="seconds")
         self.updated_at   = self.created_at
+        self.status_endpoint = ""
+        self.status_method = "GET"
+        self.poll_interval_seconds = 5
+        self.poll_timeout_seconds = 600
+        self.auto_download = True
 
     def to_record(self) -> dict:
         return {
             "id":              f"vid_{self.task_id}",
+            "project_id":      self.project_id,
             "created_at":      self.created_at,
+            "updated_at":      self.updated_at,
             "frame_id":        self.frame_id,
             "model":           self.model,
             "title":           self.title,
@@ -223,7 +230,15 @@ class VideoTask:
             "filename":        self.filename,
             "size_bytes":      self.size_bytes,
             "download_error":  self.download_error,
+            "error":           self.error,
             "status":          self.status,
+            "poll_config": {
+                "status_endpoint": self.status_endpoint,
+                "status_method": self.status_method,
+                "poll_interval_seconds": self.poll_interval_seconds,
+                "poll_timeout_seconds": self.poll_timeout_seconds,
+                "auto_download": self.auto_download,
+            },
         }
 
 
@@ -232,6 +247,101 @@ _video_tasks: dict[str, VideoTask] = {}
 
 def get_video_task(task_id: str) -> Optional[VideoTask]:
     return _video_tasks.get(task_id)
+
+
+def _build_auth_headers(api_key: str, extra_headers: Optional[dict] = None) -> dict:
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "X-API-Key": api_key,
+        "api-key": api_key,
+        "Content-Type": "application/json",
+    }
+    if extra_headers:
+        for key, value in extra_headers.items():
+            if value is not None:
+                headers[str(key)] = str(value)
+    return headers
+
+
+async def resume_video_polling_from_record(
+    record: dict,
+    video_api_key: str,
+    on_record_save: Optional[Callable[[dict], Awaitable[None]]] = None,
+) -> dict:
+    task_id = str((record or {}).get("id") or "").strip()
+    if task_id.startswith("vid_"):
+        task_id = task_id[4:]
+    if not task_id:
+        return {"ok": False, "error": "无效任务ID"}
+
+    existing = get_video_task(task_id)
+    if existing:
+        return {"ok": True, "task_id": task_id, "status": existing.status, "resumed": False}
+
+    poll_config = (record or {}).get("poll_config") or {}
+    status_endpoint = str(poll_config.get("status_endpoint") or "").strip()
+    status_method = str(poll_config.get("status_method") or "GET").strip().upper() or "GET"
+    poll_interval = int(poll_config.get("poll_interval_seconds") or 5)
+    poll_timeout = int(poll_config.get("poll_timeout_seconds") or 600)
+    auto_download = bool(poll_config.get("auto_download", True))
+    api_task_id = str((record or {}).get("task_id") or "").strip()
+    project_id = str((record or {}).get("project_id") or "").strip()
+
+    if not project_id:
+        return {"ok": False, "error": "缺少 project_id"}
+    if not api_task_id:
+        return {"ok": False, "error": "缺少平台 task_id"}
+    if not status_endpoint:
+        return {"ok": False, "error": "缺少状态查询接口"}
+    api_key = str(video_api_key or "").strip()
+    if not api_key:
+        return {"ok": False, "error": "缺少视频 API Key"}
+
+    vtask = VideoTask(
+        task_id=task_id,
+        frame_id=str((record or {}).get("frame_id") or ""),
+        project_id=project_id,
+        model=str((record or {}).get("model") or ""),
+        title=str((record or {}).get("title") or ""),
+        api_task_id=api_task_id,
+    )
+    vtask.created_at = str((record or {}).get("created_at") or vtask.created_at)
+    vtask.updated_at = datetime.now().isoformat(timespec="seconds")
+    vtask.status = "polling"
+    vtask.source_url = str((record or {}).get("source_url") or "")
+    vtask.local_url = str((record or {}).get("local_url") or "")
+    vtask.filename = str((record or {}).get("filename") or "")
+    vtask.size_bytes = int((record or {}).get("size_bytes") or 0)
+    vtask.download_error = str((record or {}).get("download_error") or "")
+    vtask.error = str((record or {}).get("error") or "")
+    vtask.status_endpoint = status_endpoint
+    vtask.status_method = status_method
+    vtask.poll_interval_seconds = max(2, min(poll_interval, 30))
+    vtask.poll_timeout_seconds = max(30, min(poll_timeout, 3600))
+    vtask.auto_download = auto_download
+    _video_tasks[task_id] = vtask
+
+    async def _on_done(vt: VideoTask):
+        if on_record_save:
+            await on_record_save(vt.to_record())
+
+    headers = _build_auth_headers(api_key)
+    asyncio.create_task(
+        _poll_and_download(
+            vtask=vtask,
+            status_endpoint=vtask.status_endpoint,
+            headers=headers,
+            status_method=vtask.status_method,
+            poll_interval=vtask.poll_interval_seconds,
+            poll_timeout=vtask.poll_timeout_seconds,
+            auto_download=vtask.auto_download,
+            on_done=_on_done,
+        )
+    )
+
+    if on_record_save:
+        await on_record_save(vtask.to_record())
+    return {"ok": True, "task_id": task_id, "status": "polling", "resumed": True, "record": vtask.to_record()}
 
 
 # ════════════════════════════════════════════════════
@@ -373,16 +483,7 @@ async def submit_video_generation(
     except Exception as e:
         return {"ok": False, "error": f"构建请求参数失败：{str(e)}"}
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "X-API-Key": api_key,
-        "api-key": api_key,
-        "Content-Type": "application/json",
-    }
-    if extra_headers:
-        for k, v in extra_headers.items():
-            if v is not None:
-                headers[str(k)] = str(v)
+    headers = _build_auth_headers(api_key, extra_headers=extra_headers)
 
     # 提交
     submit_timeout = httpx.Timeout(180.0, connect=30.0)
@@ -426,6 +527,11 @@ async def submit_video_generation(
         api_task_id=api_task_id,
     )
     _video_tasks[internal_id] = vtask
+    vtask.status_endpoint = str(video_status_endpoint or "").strip()
+    vtask.status_method = str(status_method or "GET").strip().upper() or "GET"
+    vtask.poll_interval_seconds = max(2, min(int(poll_interval), 30))
+    vtask.poll_timeout_seconds = max(30, min(int(poll_timeout), 3600))
+    vtask.auto_download = bool(auto_download)
 
     async def _on_done(vt: VideoTask):
         """任务完成后持久化到 video_results.json。"""
@@ -455,10 +561,10 @@ async def submit_video_generation(
                 vtask=vtask,
                 status_endpoint=video_status_endpoint,
                 headers=headers,
-                status_method=(status_method or "GET").upper(),
-                poll_interval=max(2, min(int(poll_interval), 30)),
-                poll_timeout=max(30, min(int(poll_timeout), 3600)),
-                auto_download=auto_download,
+                status_method=vtask.status_method,
+                poll_interval=vtask.poll_interval_seconds,
+                poll_timeout=vtask.poll_timeout_seconds,
+                auto_download=vtask.auto_download,
                 on_done=_on_done,
             )
         )

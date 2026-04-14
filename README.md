@@ -4,6 +4,7 @@
 
 - Python 3.11+（必须）
 - 现代浏览器（Chrome / Edge 推荐）
+- Node.js（仅前端预编译时需要，推荐 18+）
 - Claude API Key（在 https://console.anthropic.com 申请）
 
 ## 快速启动
@@ -17,6 +18,7 @@
 chmod +x start.sh
 ./start.sh
 ```
+`start.sh` 会自动检查前端预编译产物（`frontend/dist/app.bundle.js`），缺失时会尝试构建。
 
 ## 托盘图标说明
 
@@ -100,8 +102,12 @@ manga-ai-studio/
 │   │   └── 空白自定义.txt
 │   └── modules/
 ├── frontend/
-│   └── index.html
+│   ├── index.html
+│   ├── dist/           前端预编译产物（app.bundle.js）
+│   └── src/            前端源码（jsx/css）
 ├── projects/           项目数据（自动创建）
+├── scripts/
+│   └── build_frontend_bundle.sh  前端预编译脚本
 ├── launcher.py         托盘启动器
 ├── start.bat           Windows 启动脚本
 ├── start.sh            macOS/Linux 启动脚本
@@ -115,7 +121,7 @@ manga-ai-studio/
 macOS 检查菜单栏右侧。
 
 **Q: 浏览器没有自动打开？**
-在浏览器手动访问：打开 `frontend/index.html` 文件即可。
+在浏览器手动访问：`http://127.0.0.1:8000/app/index.html`
 
 **Q: 后端启动超时？**
 检查 8000 端口是否被其他程序占用。

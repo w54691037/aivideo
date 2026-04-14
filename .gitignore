@@ -1,5 +1,8 @@
 .DS_Store
 launcher.log
 __pycache__/
+backend/venv/
+node_modules/
+*.pyc
 projects/*/
 !projects/.gitkeep

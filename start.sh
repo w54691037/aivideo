@@ -7,6 +7,9 @@ PYTHON="$VENV/bin/python"
 LOG="$ROOT/launcher.log"
 LOCK="/tmp/manga_ai_studio_start.lock"
 FRONTEND_STATE="/tmp/manga_ai_studio_frontend.state"
+FRONTEND_URL_BASE="http://127.0.0.1:8000/app/index.html"
+BUNDLE_FILE="$ROOT/frontend/dist/app.bundle.js"
+FRONTEND_BUILD_SCRIPT="$ROOT/scripts/build_frontend_bundle.sh"
 
 green() { echo -e "\033[32m$1\033[0m"; }
 red()   { echo -e "\033[31m$1\033[0m"; }
@@ -64,7 +67,7 @@ mark_frontend_opened() {
 }
 
 open_frontend() {
-    local base_url="file://$ROOT/frontend/index.html"
+    local base_url="$FRONTEND_URL_BASE"
     local ts
     ts="$(date +%s)"
     local open_url="${base_url}?_v=${ts}"
@@ -244,6 +247,19 @@ if [ "$1" = "--install-only" ]; then
 fi
 
 mkdir -p "$ROOT/projects"
+
+# ── 确保前端已预编译（去掉运行时 Babel 依赖） ──
+if [ ! -f "$BUNDLE_FILE" ]; then
+    gray "检测到前端 bundle 缺失，正在执行预编译..."
+    if [ ! -x "$FRONTEND_BUILD_SCRIPT" ]; then
+        red "[错误] 缺少前端构建脚本：$FRONTEND_BUILD_SCRIPT"
+        exit 1
+    fi
+    if ! "$FRONTEND_BUILD_SCRIPT"; then
+        red "[错误] 前端预编译失败，无法启动。"
+        exit 1
+    fi
+fi
 
 # ── 启动后端 ──
 echo "[2/3] 启动后端..."

@@ -256,10 +256,20 @@ def save_settings(project_id: str, settings: dict):
     _write_json(_file(project_id, "settings.json"), settings)
 
 
+def _deep_merge_dict(dst: dict, src: dict) -> dict:
+    out = dict(dst or {})
+    for key, value in (src or {}).items():
+        if isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = _deep_merge_dict(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
 def patch_settings(project_id: str, patch: dict):
     """只更新 settings 里的指定字段，不影响其他字段。"""
     settings = get_settings(project_id)
-    settings.update(patch)
+    settings = _deep_merge_dict(settings, patch or {})
     save_settings(project_id, settings)
 
 

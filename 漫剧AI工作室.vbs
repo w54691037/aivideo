@@ -31,13 +31,12 @@ http.Open "GET", "http://localhost:8000/docs", False
 http.Send
 If Err.Number = 0 And http.Status >= 200 Then
     ' 已在运行，打开前端即可
-    Dim frontendFile
-    frontendFile = dir & "\frontend\index.html"
-    WshShell.Run "explorer """ & frontendFile & """"
+    Dim frontendUrl
+    frontendUrl = "http://127.0.0.1:8000/app/index.html?_v=" & CStr(Timer)
+    WshShell.Run "explorer """ & frontendUrl & """"
     WScript.Quit
 End If
 On Error GoTo 0
 
 ' 正常启动：用 pythonw 静默运行 launcher（无任何窗口）
 WshShell.Run """" & venvPython & """ """ & launcherPy & """", 0, False
-

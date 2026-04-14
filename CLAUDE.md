@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 漫剧AI工作室 (Manga AI Studio) is a desktop application for generating manga-style video stories using AI. It consists of:
 
 - **Backend**: FastAPI server (`backend/main.py`) providing REST API for story generation, asset extraction, storyboarding, and video generation.
-- **Frontend**: Single-page HTML application (`frontend/index.html`) using React (in-browser JSX) with custom CSS.
+- **Frontend**: Single-page HTML application (`frontend/index.html`) using React with prebuilt bundle (`frontend/dist/app.bundle.js`) and source split in `frontend/src/`.
 - **Cloud Video API**: Optional separate service (`cloud_video_api/`) for deploying video generation on cloud GPU with ComfyUI.
 - **System Tray**: Launcher (`launcher.py`) with tray icon for starting/stopping backend and opening frontend.
 
@@ -38,7 +38,7 @@ source venv/bin/activate  # venv\Scripts\activate on Windows
 pip install -r requirements.txt
 python main.py
 ```
-Then open `frontend/index.html` in browser.
+Then open `http://127.0.0.1:8000/app/index.html` in browser.
 
 **Stopping:** Use tray icon menu or kill the Python process.
 
@@ -59,11 +59,12 @@ See `cloud_video_api/README.md` for detailed setup.
 
 - **Backend**: FastAPI, Uvicorn, Anthropic/OpenAI SDKs, PyPDF, python-docx, pystray, Pillow
 - **Cloud Video API**: FastAPI, ComfyUI client integration
-- **Frontend**: React (in-browser JSX) with custom CSS, no build step required
+- **Frontend**: React + esbuild bundle (`scripts/build_frontend_bundle.sh`)
 
 ### Testing
 
-No formal test suite exists. Manual testing via the UI is primary.
+Automated tests exist in `backend/tests/`:
+- `cd backend && ./venv/bin/python -m unittest discover -s tests -v`
 
 ## Architecture
 
@@ -134,7 +135,7 @@ Video prompts are generated in Chinese with aspect ratio constraints. The system
 
 ## Development Notes
 
-- **Frontend**: All UI logic in single HTML file. Uses React with in-browser JSX compilation (Babel). No build step required. The `frontend/src/` directory contains placeholder structure only.
+- **Frontend**: Source is modularized under `frontend/src/`; runtime loads prebuilt bundle `frontend/dist/app.bundle.js`. Rebuild with `scripts/build_frontend_bundle.sh`.
 - **Backend**: Uses SSE (Server-Sent Events) for streaming story and storyboard generation.
 - **Templates**: Prompt templates in `backend/templates/*.txt` can be edited directly.
 - **Ports**: Backend uses port 8000, Cloud Video API uses port 8788.
