@@ -21,6 +21,8 @@ DEFAULT_GLOBAL_SETTINGS = {
     "default_params": {
         "aspect_ratio": "16:9",
         "output_quality": "high",
+        "image_quality": "2k",
+        "video_quality": "1080p",
     },
     "api_keys": {
         "deepseek": "",
@@ -70,11 +72,28 @@ def _normalize_global_settings(global_settings: Optional[dict]) -> dict:
     if not isinstance(default_params_src, dict):
         default_params_src = {}
     quality = str(default_params_src.get("output_quality") or DEFAULT_GLOBAL_SETTINGS["default_params"]["output_quality"]).lower()
+    image_quality = str(
+        default_params_src.get("image_quality")
+        or ("4k" if quality == "high" else "2k")
+        or DEFAULT_GLOBAL_SETTINGS["default_params"]["image_quality"]
+    ).lower()
+    if image_quality not in {"2k", "4k"}:
+        image_quality = DEFAULT_GLOBAL_SETTINGS["default_params"]["image_quality"]
+
+    video_quality = str(
+        default_params_src.get("video_quality")
+        or DEFAULT_GLOBAL_SETTINGS["default_params"]["video_quality"]
+    ).lower()
+    if video_quality not in {"720p", "1080p"}:
+        video_quality = DEFAULT_GLOBAL_SETTINGS["default_params"]["video_quality"]
+
     merged["default_params"] = {
         "aspect_ratio": normalize_output_aspect(
             default_params_src.get("aspect_ratio") or DEFAULT_GLOBAL_SETTINGS["default_params"]["aspect_ratio"]
         ),
         "output_quality": quality if quality in {"high", "medium", "low"} else DEFAULT_GLOBAL_SETTINGS["default_params"]["output_quality"],
+        "image_quality": image_quality,
+        "video_quality": video_quality,
     }
 
     api_keys = merged.get("api_keys")
@@ -114,6 +133,16 @@ def _validate_global_settings_payload(payload: dict) -> tuple[bool, str]:
             quality = str(default_params.get("output_quality") or "").lower()
             if quality not in {"high", "medium", "low"}:
                 return False, "output_quality 仅支持 high / medium / low"
+
+        if "image_quality" in default_params:
+            image_quality = str(default_params.get("image_quality") or "").lower()
+            if image_quality not in {"2k", "4k"}:
+                return False, "image_quality 仅支持 2k / 4k"
+
+        if "video_quality" in default_params:
+            video_quality = str(default_params.get("video_quality") or "").lower()
+            if video_quality not in {"720p", "1080p"}:
+                return False, "video_quality 仅支持 720p / 1080p"
 
         if "aspect_ratio" in default_params:
             aspect = str(default_params.get("aspect_ratio") or "").strip()

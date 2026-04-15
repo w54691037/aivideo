@@ -27,6 +27,7 @@ from app.deps_core import (
     get_settings,
     save_settings,
 )
+from modules.resource_library_manager import ensure_resource_library
 
 
 # ════════════════════════════════════════════════════
@@ -47,6 +48,7 @@ async def api_create_project(body: dict):
     project_id = project_meta.get("id")
     if project_id:
         migrate_project_data(project_id)
+        ensure_resource_library(project_id)
     return project_meta
 
 

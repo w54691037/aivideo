@@ -130,25 +130,34 @@ class VideoModelConfigRequest(BaseModel):
     project_id: str
     video_model: str
     output_aspect: Optional[str] = None
+    output_resolution: Optional[str] = None
 
 
 @app.post("/api/video-model-config")
 async def save_video_model_config(req: VideoModelConfigRequest):
     vm = normalize_video_model(req.video_model)
     patch: dict = {"video_model": vm}
+    settings = get_settings(req.project_id)
+    sb = settings.get("storyboard_settings", {})
     if req.output_aspect is not None:
         oa = normalize_output_aspect(req.output_aspect)
-        settings = get_settings(req.project_id)
-        sb = settings.get("storyboard_settings", {})
         sb["output_aspect"] = oa
-        patch["storyboard_settings"] = sb
+    if req.output_resolution is not None:
+        vr = str(req.output_resolution or "").strip().upper()
+        sb["video_resolution"] = vr if vr in {"720P", "1080P"} else "1080P"
+    patch["storyboard_settings"] = sb
     patch_settings(req.project_id, patch)
     settings = get_settings(req.project_id)
+    sb_settings = settings.get("storyboard_settings", {})
+    video_resolution = str(sb_settings.get("video_resolution") or "").strip().upper()
+    if video_resolution not in {"720P", "1080P"}:
+        video_resolution = "1080P"
     return {
         "video_model": vm,
         "output_aspect": normalize_output_aspect(
-            settings.get("storyboard_settings", {}).get("output_aspect")
+            sb_settings.get("output_aspect")
         ),
+        "output_resolution": video_resolution,
     }
 
 

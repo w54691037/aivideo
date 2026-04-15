@@ -1,5 +1,5 @@
 function useAppController(toast) {
-  const [page, setPage] = useState('global-settings');
+  const [page, setPage] = useState('assets');
   const [projects, setProjects] = useState([]);
   const [currentProjectMeta, setCurrentProjectMeta] = useState(null);
   const [projectData, setProjectData] = useState(null);
@@ -16,6 +16,7 @@ function useAppController(toast) {
   const [showNewProject, setShowNewProject] = useState(false);
   const [showUploadScript, setShowUploadScript] = useState(false);
   const [showApiSettings, setShowApiSettings] = useState(false);
+  const [assetStudioTarget, setAssetStudioTarget] = useState(null);
   const [stageStatus, setStageStatus] = useState(() => computeWorkflowStatus(null));
   const pipelineEsRef = useRef(null);
 
@@ -122,6 +123,20 @@ function useAppController(toast) {
     }
   }, [currentProjectMeta, workflowStatus, page, toast]);
 
+  const openAssetStudioTarget = useCallback((target) => {
+    if (!target || !target.id || !target.category) return;
+    const next = { ...target };
+    next.id = String(target.id);
+    next.category = String(target.category);
+    next.name = String(target.name || target.id);
+    setAssetStudioTarget(next);
+    setPage('asset-target');
+  }, []);
+
+  const closeAssetStudioTarget = useCallback(() => {
+    setPage('assets');
+  }, []);
+
   useEffect(() => {
     loadProjects();
   }, [loadProjects]);
@@ -133,6 +148,10 @@ function useAppController(toast) {
   useEffect(() => {
     if (currentProjectMeta?.id) loadProjectData(currentProjectMeta.id);
   }, [currentProjectMeta?.id, loadProjectData]);
+
+  useEffect(() => {
+    setAssetStudioTarget(null);
+  }, [currentProjectMeta?.id]);
 
   useEffect(() => {
     if (currentProjectMeta?.id) loadWorkflowStatus(currentProjectMeta.id);
@@ -254,6 +273,10 @@ function useAppController(toast) {
     setShowUploadScript,
     showApiSettings,
     setShowApiSettings,
+    assetStudioTarget,
+    setAssetStudioTarget,
+    openAssetStudioTarget,
+    closeAssetStudioTarget,
     syncRuntimeApiFromGlobalSettings,
     handleProjectCreated,
     handleWorkflowStepNavigation,

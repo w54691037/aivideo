@@ -14,6 +14,8 @@ function AssetSelectorModal({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [localCategory, setLocalCategory] = useState(category);
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 60;
 
   // 根据参数决定使用哪种资产源
   const useApiMode = !!projectId && !assets.length;
@@ -29,8 +31,13 @@ function AssetSelectorModal({
       setSelectedId('');
       setKeyword('');
       setLoadError('');
+      setPage(1);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [keyword, localCategory, isOpen]);
 
   // 从API加载资产库
   useEffect(() => {
@@ -80,6 +87,9 @@ function AssetSelectorModal({
 
   // 确定要显示的资产列表
   const sourceAssets = useApiMode ? libraryAssets : assets;
+  const orderedSourceAssets = (sourceAssets || [])
+    .slice()
+    .sort((a, b) => String(b?.approved_at || '').localeCompare(String(a?.approved_at || '')));
   const showCategoryFilter = (() => {
     if (useApiMode) return true;
     const categories = new Set((sourceAssets || []).map(item => item?.category).filter(Boolean));
@@ -89,7 +99,7 @@ function AssetSelectorModal({
   if (!isOpen) return null;
 
   // 筛选逻辑
-  const list = (sourceAssets || []).filter(a => {
+  const list = orderedSourceAssets.filter(a => {
     // 分类筛选
     if (localCategory !== 'all' && a.category !== localCategory) return false;
 
@@ -105,6 +115,11 @@ function AssetSelectorModal({
       String(a.entity_id || '').toLowerCase().includes(searchLower)
     );
   });
+  const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  const currentPage = Math.min(Math.max(1, page), totalPages);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const visibleList = list.slice(pageStart, pageStart + PAGE_SIZE);
+  const selectedItem = orderedSourceAssets.find(item => String(item?.asset_id || '') === String(selectedId || '')) || null;
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -140,7 +155,7 @@ function AssetSelectorModal({
           )}
           {loading && <div className="loading-bar" style={{marginBottom:'10px'}} />}
           <div className="asset-selector-modal__grid">
-            {list.map(item => {
+            {visibleList.map(item => {
               const src = String(item.url || '').startsWith('http') ? item.url : `${API}${item.url || ''}`;
               const selected = selectedId === item.asset_id;
               return (
@@ -187,6 +202,29 @@ function AssetSelectorModal({
               </div>
             ) : null}
           </div>
+          {list.length > 0 && (
+            <div className="asset-selector-modal__pager">
+              <span className="asset-selector-modal__pager-meta">
+                共 {list.length} 张 · 第 {currentPage}/{totalPages} 页
+              </span>
+              <div className="asset-selector-modal__pager-actions">
+                <button
+                  className="btn btn-ghost btn-sm"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  上一页
+                </button>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  下一页
+                </button>
+              </div>
+            </div>
+          )}
         </div>
         <div className="modal-foot">
           <button className="btn btn-ghost" data-testid="asset-selector-cancel" onClick={onClose} disabled={confirmLoading}>取消</button>
@@ -194,7 +232,7 @@ function AssetSelectorModal({
             className="btn btn-primary"
             data-testid="asset-selector-confirm"
             disabled={!selectedId || confirmLoading}
-            onClick={() => onSelect && onSelect(selectedId)}
+            onClick={() => onSelect && onSelect(selectedId, selectedItem)}
           >
             {confirmLoading ? '⏳ 锁定中...' : '确认选择'}
           </button>

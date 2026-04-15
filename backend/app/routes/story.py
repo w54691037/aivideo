@@ -27,6 +27,7 @@ from app.deps_story import (
     ADAPT_PROMPT,
     _sanitize_adapted,
 )
+from modules.resource_library_manager import sync_resource_library
 
 # ════════════════════════════════════════════════════
 # 上传剧本
@@ -182,6 +183,7 @@ async def story_generate(req: StoryRequest):
     save_story(req.project_id, result)
     # 清除旧的素材和分镜
     save_assets(req.project_id, {})
+    sync_resource_library(req.project_id, assets={})
     save_storyboard(req.project_id, {})
     # 发布管道事件
     await publish_pipeline_event(req.project_id, "story", "completed", "剧本生成完成")
@@ -289,6 +291,7 @@ async def story_generate_stream(
                      "total_chapters_plan": total_chapters}
             save_story(project_id, story)
             save_assets(project_id, {})
+            sync_resource_library(project_id, assets={})
             save_storyboard(project_id, {})
             yield f"data: {json.dumps({'type': 'done', 'story': story}, ensure_ascii=False)}\n\n"
             # 异步发布管道事件，不阻塞流

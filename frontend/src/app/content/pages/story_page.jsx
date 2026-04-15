@@ -1,6 +1,8 @@
 function StoryPage({ project, apiKey, toast, onUpdated }) {
   const [form, setForm] = useState({ genre: '玄幻', theme: '', outline: '', chapters: 3 });
   const [genLoading, setGenLoading] = useState(false);
+  const [continueLoading, setContinueLoading] = useState(false);
+  const [continueCount, setContinueCount] = useState(2);
   const [story, setStory] = useState(project?.story || null);
   const [streamingChapter, setStreamingChapter] = useState(null);
   const [streamBuffer, setStreamBuffer] = useState('');
@@ -56,11 +58,21 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
   const { subscribeTask } = useTaskProgress();
 
   useEffect(() => {
-    if (project?.story) {
-      setStory(project.story);
-      setStoryType(project.story.story_type || null);
+    setStory(project?.story || null);
+    setStoryType(project?.story?.story_type || null);
+    setSelectedChapter(0);
+    setStreamingChapter(null);
+    setStreamBuffer('');
+    setRegenLoading({});
+    setAdaptLoading({});
+    setAdaptProgress('');
+    setContinueCount(2);
+    if (project?.story?.genre) {
+      setForm(prev => ({ ...prev, genre: project.story.genre }));
+    } else {
+      setForm(prev => ({ ...prev, genre: '玄幻' }));
     }
-  }, [project]);
+  }, [project?.id, project?.story]);
 
   useEffect(() => {
     return () => {
@@ -83,6 +95,40 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
     setStreamingChapter(null);
     setStreamBuffer('');
     startStoryStream({ ...form, project_id: project.id, api_key: apiKey });
+  }
+
+  async function continueStory() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!project?.id) return toast('请先创建/选择项目', 'error');
+    if (!story || !Array.isArray(story.chapters) || story.chapters.length === 0) {
+      return toast('请先生成初始章节，再继续创作', 'error');
+    }
+    const count = Math.max(1, Math.min(10, Number(continueCount) || 1));
+    setContinueLoading(true);
+    try {
+      const res = await fetch(`${API}/api/story/continue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          count,
+          api_key: apiKey,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '续写失败');
+      setStory(prev => ({
+        ...(prev || {}),
+        ...data,
+        genre: (prev?.genre || story?.genre || form.genre || '').trim(),
+      }));
+      setSelectedChapter(Math.max(0, (data.all_chapters || []).length - count));
+      toast(`已续写 ${count} 章`, 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`续写失败：${e.message || e}`, 'error');
+    }
+    setContinueLoading(false);
   }
 
   // 单章重新生成
@@ -209,6 +255,8 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
   const currentCh = chapters[selectedChapter] || null;
   const adaptedCount = chapters.filter(c => c.is_adapted).length;
   const scriptText = currentCh?.adapted_script ? extractScriptOnly(currentCh.adapted_script) : '';
+  const lockedGenre = String(story?.genre || '').trim();
+  const isGenreLocked = !!lockedGenre;
 
   return (
     <div>
@@ -230,9 +278,18 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
           <div className="form-row">
             <div className="form-group" style={{flexBasis:'120px',flexGrow:0}}>
               <label>题材方向</label>
-              <select value={form.genre} onChange={e => setForm({...form, genre: e.target.value})}>
+              <select
+                value={isGenreLocked ? lockedGenre : form.genre}
+                onChange={e => setForm({...form, genre: e.target.value})}
+                disabled={isGenreLocked}
+              >
                 {GENRES.map(g => <option key={g}>{g}</option>)}
               </select>
+              {isGenreLocked && (
+                <div style={{fontSize:'11px', color:'var(--muted)', marginTop:'4px'}}>
+                  已锁定为「{lockedGenre}」，续写阶段不可更改
+                </div>
+              )}
             </div>
             <div className="form-group" style={{flexBasis:'80px',flexGrow:0}}>
               <label>章节数</label>
@@ -257,6 +314,21 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
               {genLoading ? '⏳ 生成中...' : '✨ 生成剧本'}
             </button>
             {story && <button className="btn btn-ghost" onClick={generate} disabled={genLoading}>🔄 重新生成</button>}
+            {story && (
+              <>
+                <input
+                  type="number"
+                  min="1"
+                  max="10"
+                  value={continueCount}
+                  onChange={e => setContinueCount(e.target.value)}
+                  style={{width:'90px'}}
+                />
+                <button className="btn btn-ghost" onClick={continueStory} disabled={continueLoading || genLoading}>
+                  {continueLoading ? '⏳ 续写中...' : '➕ 继续创作'}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -495,5 +567,4 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
     </div>
   );
 }
-
 

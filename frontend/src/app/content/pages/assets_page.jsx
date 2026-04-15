@@ -1,10 +1,10 @@
-function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSettings }) {
+function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSettings, onOpenTargetStudio }) {
   const [loading, setLoading] = useState(false);
   const [assets, setAssets] = useState(project?.assets || null);
   const [assetLibrary, setAssetLibrary] = useState(null);
   const [regenLoading, setRegenLoading] = useState({});
   const [filterText, setFilterText] = useState('');
-  const [tab, setTab] = useState('characters');
+  const [tab, setTab] = useState('all');
   const [images, setImages] = useState({ characters: {}, scenes: {} });
   const [imageLocks, setImageLocks] = useState(project?.image_locks || { characters: {}, scenes: {} });
   const [lockPickers, setLockPickers] = useState({});
@@ -14,6 +14,10 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
   );
   const [savingAspect, setSavingAspect] = useState(false);
+  const [imageQuality, setImageQuality] = useState(
+    String(project?.global_settings?.default_params?.image_quality || '').trim().toLowerCase() === '4k' ? '4k' : '2k'
+  );
+  const [savingImageQuality, setSavingImageQuality] = useState(false);
   const [wbEntityId, setWbEntityId] = useState('');
   const [wbAssetType, setWbAssetType] = useState('R');
   const [wbWorkflowType, setWbWorkflowType] = useState('text_driven');
@@ -40,20 +44,45 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   const [wbRegenTarget, setWbRegenTarget] = useState(null);
   const [wbRegenModalOpen, setWbRegenModalOpen] = useState(false);
   const [wbRegenNewPrompt, setWbRegenNewPrompt] = useState('');
+  const [wbAiAsk, setWbAiAsk] = useState('');
+  const [wbAiLoading, setWbAiLoading] = useState(false);
+  const [wbAiSuggestedPrompt, setWbAiSuggestedPrompt] = useState('');
+  const [extractMode, setExtractMode] = useState('all'); // all | chapter-range
+  const [extractChapterFrom, setExtractChapterFrom] = useState(1);
+  const [extractChapterTo, setExtractChapterTo] = useState(1);
+  const [goalParentMode, setGoalParentMode] = useState('character'); // character | frame
+  const [goalExplorerPath, setGoalExplorerPath] = useState([]);
 
   useEffect(() => {
-    if (project?.assets) setAssets(project.assets);
+    setAssets(project?.assets || null);
     setImageLocks(project?.image_locks || { characters: {}, scenes: {} });
     setAssetLibrary(project?.assets || null);
     setLockPickers({});
     setOutputAspect(
       normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
     );
+    setImageQuality(
+      String(project?.global_settings?.default_params?.image_quality || '').trim().toLowerCase() === '4k' ? '4k' : '2k'
+    );
+    setFilterText('');
+    setTab('all');
+    setGoalParentMode('character');
+    setGoalExplorerPath([]);
+    setWbEntityId('');
+    setWbRefImages([]);
+    setWbPrompt('');
+    const chLen = Math.max(1, Array.isArray(project?.story?.chapters) ? project.story.chapters.length : 1);
+    setExtractChapterFrom(1);
+    setExtractChapterTo(chLen);
     if (project) {
       loadImages();
       loadAssetLibrary();
     }
-  }, [project]);
+  }, [project?.id, project?.assets, project?.image_locks, project?.storyboard_settings?.output_aspect, project?.storyboard?.output_aspect, project?.story?.chapters, project?.global_settings?.default_params?.image_quality]);
+
+  useEffect(() => {
+    setGoalExplorerPath([]);
+  }, [goalParentMode, tab, filterText]);
 
   useEffect(() => {
     const firstEntity = (assetLibrary?.characters || [])[0]?.id
@@ -210,6 +239,36 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     setSavingAspect(false);
   }
 
+  async function saveImageQuality(nextQuality) {
+    if (!project?.id) return;
+    const normalized = String(nextQuality || '').trim().toLowerCase() === '4k' ? '4k' : '2k';
+    setSavingImageQuality(true);
+    try {
+      const outputQuality = normalized === '4k' ? 'high' : 'medium';
+      const res = await fetch(`${API}/api/settings/${project.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          global_settings: {
+            default_params: {
+              image_quality: normalized,
+              output_quality: outputQuality,
+              aspect_ratio: outputAspect,
+            },
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '保存失败');
+      setImageQuality(normalized);
+      toast(normalized === '4k' ? '图片质量已切到 4K（失败自动降级2K）' : '图片质量已切到 2K', 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast('设置失败：' + e.message, 'error');
+    }
+    setSavingImageQuality(false);
+  }
+
   function pickAndUpload(category, itemId, view) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -229,21 +288,74 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
     }
   }
 
+  async function askImagePromptAssistant() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!project?.id) return toast('请先选择项目', 'error');
+    if (!wbEntityId) return toast('请先选择目标实体', 'error');
+    setWbAiLoading(true);
+    try {
+      const res = await fetch(`${API}/api/assets/prompt-assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          api_key: apiKey,
+          entity_id: wbEntityId,
+          workflow_type: wbWorkflowType,
+          current_prompt: wbPrompt,
+          user_message: wbAiAsk,
+          ref_count: wbRefImages.length,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'AI 提示词建议失败');
+      const suggestion = String(data.suggested_prompt || '').trim();
+      if (!suggestion) throw new Error('AI 未返回有效提示词');
+      setWbAiSuggestedPrompt(suggestion);
+      toast('已生成提示词建议，可一键填充', 'success');
+    } catch (e) {
+      toast(`AI 建议失败：${e.message || e}`, 'error');
+    }
+    setWbAiLoading(false);
+  }
+
   async function extract() {
     if (!apiKey) return toast('请先填写 API Key', 'error');
     if (!project?.story) return toast('请先在剧本页面生成剧本', 'error');
+    if (extractMode === 'all' && assets && Array.isArray(assets?.characters) && assets.characters.length > 0) {
+      const ok = window.confirm('全量提取会重新分析全部章节并刷新目标清单，是否继续？');
+      if (!ok) return;
+    }
+    const chapterCount = Array.isArray(project?.story?.chapters) ? project.story.chapters.length : 0;
+    const from = Math.max(1, Number(extractChapterFrom) || 1);
+    const to = Math.max(from, Number(extractChapterTo) || from);
+    if (extractMode === 'chapter-range' && chapterCount > 0) {
+      if (from > chapterCount || to > chapterCount) {
+        return toast(`章节范围超出上限（当前共 ${chapterCount} 章）`, 'error');
+      }
+    }
     setLoading(true);
     try {
       const res = await fetch(`${API}/api/assets/extract`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: project.id, api_key: apiKey })
+        body: JSON.stringify({
+          project_id: project.id,
+          api_key: apiKey,
+          mode: extractMode,
+          chapter_from: extractMode === 'chapter-range' ? from : null,
+          chapter_to: extractMode === 'chapter-range' ? to : null,
+        })
       });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       setAssets(data);
       await loadAssetLibrary();
-      toast('素材提取完成！', 'success');
+      if (extractMode === 'chapter-range') {
+        toast(`素材提取完成（第${from}-${to}章）`, 'success');
+      } else {
+        toast('素材提取完成（全量）', 'success');
+      }
     } catch(e) {
       toast('提取失败：' + e.message, 'error');
     }
@@ -564,11 +676,144 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
   const wbSessions = wbCurrentEntity?.sessions || [];
   const filteredChars = chars.filter(c => c.name.includes(filterText) || (c.appearance||'').includes(filterText));
   const filteredScenes = scenes.filter(s => s.name.includes(filterText) || (s.description||'').includes(filterText));
+  const storyboardFrames = Array.isArray(project?.storyboard?.frames) ? project.storyboard.frames : [];
+
+  const allGoalCards = useMemo(
+    () => buildAssetsGoalCards({
+      assetLibrary,
+      filteredChars,
+      filteredScenes,
+      storyboardFrames,
+    }),
+    [assetLibrary, filteredChars, filteredScenes, storyboardFrames]
+  );
+
+  const goalCards = useMemo(() => {
+    if (tab === 'characters') return allGoalCards.filter((x) => x.category === 'characters');
+    if (tab === 'scenes') return allGoalCards.filter((x) => x.category === 'scenes');
+    return allGoalCards;
+  }, [allGoalCards, tab]);
+
+  const goalCategoryCounts = useMemo(() => {
+    const result = { all: allGoalCards.length, characters: 0, scenes: 0 };
+    allGoalCards.forEach((item) => {
+      if (item.category === 'characters') result.characters += 1;
+      if (item.category === 'scenes') result.scenes += 1;
+    });
+    return result;
+  }, [allGoalCards]);
+
+  const characterGoalCards = useMemo(
+    () => goalCards.filter((item) => item.category === 'characters'),
+    [goalCards]
+  );
+
+  const sceneGoalCards = useMemo(
+    () => goalCards.filter((item) => item.category === 'scenes'),
+    [goalCards]
+  );
+
+  const frameMetaBySeq = useMemo(
+    () => buildAssetsFrameMetaBySeq(storyboardFrames),
+    [storyboardFrames]
+  );
+
+  const characterHierarchyRoots = useMemo(
+    () => buildAssetsCharacterHierarchyRoots({ characterGoalCards, frameMetaBySeq, goalParentMode }),
+    [characterGoalCards, frameMetaBySeq, goalParentMode]
+  );
+
+  const goalExplorerContext = useMemo(() => {
+    const breadcrumb = [{ level: 0, key: 'root', label: '根目录' }];
+    if (tab === 'scenes') {
+      return { level: 0, breadcrumb, folders: [], looks: [], root: null, child: null };
+    }
+
+    const roots = Array.isArray(characterHierarchyRoots) ? characterHierarchyRoots : [];
+    const root = roots.find((x) => x.key === goalExplorerPath[0]);
+    if (!root) {
+      return {
+        level: 0,
+        breadcrumb,
+        root: null,
+        child: null,
+        looks: [],
+        folders: roots.map((item) => ({
+          kind: 'root',
+          key: item.key,
+          icon: item.icon || '📂',
+          title: item.title || '未命名',
+          subtitle: item.subtitle || '',
+          count: Number(item.lookCount || 0),
+        })),
+      };
+    }
+
+    breadcrumb.push({ level: 1, key: root.key, label: root.title || '未命名' });
+    const child = (root.children || []).find((x) => x.key === goalExplorerPath[1]);
+    if (!child) {
+      return {
+        level: 1,
+        breadcrumb,
+        root,
+        child: null,
+        looks: [],
+        folders: (root.children || []).map((item) => ({
+          kind: 'child',
+          key: item.key,
+          icon: item.icon || '📂',
+          title: item.title || '未命名',
+          subtitle: item.subtitle || '',
+          count: Number(item.lookCount || 0),
+        })),
+      };
+    }
+
+    breadcrumb.push({ level: 2, key: child.key, label: child.title || '未命名' });
+    return {
+      level: 2,
+      breadcrumb,
+      root,
+      child,
+      folders: [],
+      looks: Array.isArray(child.looks) ? child.looks : [],
+    };
+  }, [characterHierarchyRoots, goalExplorerPath, tab]);
+
+  function openGoalFolder(folder) {
+    if (!folder) return;
+    if (folder.kind === 'root') {
+      setGoalExplorerPath([folder.key]);
+      return;
+    }
+    const rootKey = goalExplorerPath[0];
+    if (!rootKey) return;
+    setGoalExplorerPath([rootKey, folder.key]);
+  }
+
+  function goGoalExplorerBack() {
+    setGoalExplorerPath((prev) => {
+      if (!Array.isArray(prev) || !prev.length) return [];
+      return prev.slice(0, -1);
+    });
+  }
+
+  function jumpGoalExplorer(level) {
+    if (level <= 0) {
+      setGoalExplorerPath([]);
+      return;
+    }
+    if (level === 1) {
+      setGoalExplorerPath((prev) => (prev[0] ? [prev[0]] : []));
+      return;
+    }
+    setGoalExplorerPath((prev) => prev.slice(0, 2));
+  }
 
   return (
     <div>
       <div className="section-header">
-        <h2>🎨 素材工作台</h2>
+        <h2>🎨 生图工作台</h2>
         <div className="section-divider" />
         {assets && <span className="status-badge status-done">✓ {chars.length}个角色 · {scenes.length}个场景</span>}
       </div>
@@ -580,6 +825,52 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
           <p style={{fontSize:'13px', color:'var(--muted)', marginBottom:'12px'}}>
             系统将自动分析剧本，提取所有角色的外貌描述、场景设定，并生成文生图提示词。
           </p>
+          <div style={{display:'flex', gap:'8px', alignItems:'center', flexWrap:'wrap', marginBottom:'10px'}}>
+            <select value={extractMode} onChange={e => setExtractMode(e.target.value)} style={{minWidth:'160px'}}>
+              <option value="all">全量提取（全章节）</option>
+              <option value="chapter-range">按章节范围提取</option>
+            </select>
+            {extractMode === 'chapter-range' && (
+              <>
+                <span style={{fontSize:'12px', color:'var(--muted)'}}>章节</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={Math.max(1, Array.isArray(project?.story?.chapters) ? project.story.chapters.length : 1)}
+                  value={extractChapterFrom}
+                  onChange={e => setExtractChapterFrom(e.target.value)}
+                  style={{width:'80px'}}
+                />
+                <span style={{fontSize:'12px', color:'var(--muted)'}}>到</span>
+                <input
+                  type="number"
+                  min={extractChapterFrom || 1}
+                  max={Math.max(1, Array.isArray(project?.story?.chapters) ? project.story.chapters.length : 1)}
+                  value={extractChapterTo}
+                  onChange={e => setExtractChapterTo(e.target.value)}
+                  style={{width:'80px'}}
+                />
+              </>
+            )}
+          </div>
+          <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'8px'}}>
+            {extractMode === 'all'
+              ? '全量提取会重新分析全章节，并刷新目标清单。'
+              : '按章节提取会增量合并到现有素材库；已存在角色/场景不会重复入库。'}
+          </div>
+          {assets?.last_extract_mode && (
+            <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'8px'}}>
+              上次提取：{assets.last_extract_mode === 'chapter-range'
+                ? `按章节（第${assets?.last_extract_range?.from || '-'}-${assets?.last_extract_range?.to || '-'}章）`
+                : '全量章节'}
+              {Array.isArray(assets?.extracted_chapter_indices) && assets.extracted_chapter_indices.length > 0
+                ? ` · 已覆盖章节：${assets.extracted_chapter_indices.join('、')}`
+                : ''}
+              {(assets?.last_extract_added && typeof assets.last_extract_added === 'object')
+                ? ` · 本次新增：角色${Number(assets.last_extract_added.characters || 0)}，场景${Number(assets.last_extract_added.scenes || 0)}`
+                : ''}
+            </div>
+          )}
           {loading && <div className="loading-bar" />}
           <div style={{display:'flex', gap:'8px'}}>
             <button className="btn btn-primary" onClick={extract} disabled={loading || !project?.story}>
@@ -590,7 +881,197 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
         </div>
       </div>
 
-      {assets && (
+      {assets && onOpenTargetStudio && (
+        <div className="card">
+          <div className="card-header"><span className="step-num">2</span>生图目标看板（按剧情顺序）</div>
+          <div className="card-body">
+            <div className="model-config-hint" style={{marginBottom:'10px'}}>
+              <div className="left">
+                <span>📐</span>
+                <span>统一画幅：{aspectMeta.label}（{aspectMeta.resolution}） · 图片质量：{imageQuality.toUpperCase()}</span>
+              </div>
+              <div style={{display:'flex', gap:'8px', flexWrap:'wrap'}}>
+                <select
+                  value={outputAspect}
+                  disabled={savingAspect}
+                  onChange={e => saveOutputAspect(e.target.value)}
+                  style={{ minWidth:'140px', background:'var(--paper2)', border:'1px solid var(--border)', color:'var(--ink)', borderRadius:'6px', padding:'6px 10px', fontSize:'12px' }}
+                >
+                  {OUTPUT_ASPECT_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+                <select
+                  value={imageQuality}
+                  disabled={savingImageQuality}
+                  onChange={e => saveImageQuality(e.target.value)}
+                  style={{ minWidth:'160px', background:'var(--paper2)', border:'1px solid var(--border)', color:'var(--ink)', borderRadius:'6px', padding:'6px 10px', fontSize:'12px' }}
+                >
+                  <option value="2k">图片质量：2K</option>
+                  <option value="4k">图片质量：4K（失败自动降级2K）</option>
+                </select>
+                <button className="btn btn-ghost btn-sm" onClick={onOpenApiSettings}>
+                  打开 API 配置中心
+                </button>
+              </div>
+            </div>
+
+            <div className="filter-bar">
+              <input
+                placeholder="搜索目标（角色/场景）..."
+                value={filterText}
+                onChange={e => setFilterText(e.target.value)}
+              />
+            </div>
+            <div className="tabs" style={{marginBottom:'12px'}}>
+              <button className={`tab ${tab==='all'?'active':''}`} onClick={() => setTab('all')}>
+                📋 全部 ({goalCategoryCounts.all})
+              </button>
+              <button className={`tab ${tab==='characters'?'active':''}`} onClick={() => setTab('characters')}>
+                👤 角色 ({goalCategoryCounts.characters})
+              </button>
+              <button className={`tab ${tab==='scenes'?'active':''}`} onClick={() => setTab('scenes')}>
+                🏞️ 场景 ({goalCategoryCounts.scenes})
+              </button>
+            </div>
+            <div className="goal-folder-explain">
+              三层固定：人物 / 章节（含分镜） / 形象；切换后可用“章节分镜 / 人物 / 形象”视图。
+            </div>
+            {tab !== 'scenes' && (
+              <div className="goal-parent-switch">
+                <button
+                  className={`asset-filter-pill ${goalParentMode === 'character' ? 'active' : ''}`}
+                  onClick={() => setGoalParentMode('character')}
+                >
+                  👤 人物为父
+                </button>
+                <button
+                  className={`asset-filter-pill ${goalParentMode === 'frame' ? 'active' : ''}`}
+                  onClick={() => setGoalParentMode('frame')}
+                >
+                  🎬 章节/分镜为父
+                </button>
+              </div>
+            )}
+
+            {tab !== 'scenes' && (
+              <div className="goal-explorer-shell">
+                <div className="goal-explorer-toolbar">
+                  <div className="goal-explorer-breadcrumb">
+                    {goalExplorerContext.breadcrumb.map((item) => (
+                      <button
+                        key={item.key}
+                        className="goal-explorer-crumb"
+                        onClick={() => jumpGoalExplorer(item.level)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="goal-explorer-actions">
+                    <button className="btn btn-ghost btn-sm" onClick={goGoalExplorerBack} disabled={!goalExplorerPath.length}>
+                      上一级
+                    </button>
+                    <button className="btn btn-ghost btn-sm" onClick={() => setGoalExplorerPath([])} disabled={!goalExplorerPath.length}>
+                      回到根目录
+                    </button>
+                  </div>
+                </div>
+
+                {goalExplorerContext.level < 2 && (
+                  <div className="goal-explorer-folder-grid goal-os-folder-grid">
+                    {goalExplorerContext.folders.map((folder) => (
+                      <div
+                        key={folder.key}
+                        className="goal-explorer-folder-card goal-os-folder-card"
+                        onDoubleClick={() => openGoalFolder(folder)}
+                        onClick={() => openGoalFolder(folder)}
+                      >
+                        <div className="os-folder-visual" />
+                        <div className="os-folder-title">{folder.title}</div>
+                        <div className="os-folder-meta">{folder.count}个形象</div>
+                        {!!folder.subtitle && <div className="os-folder-subtitle">{folder.subtitle}</div>}
+                      </div>
+                    ))}
+                    {!goalExplorerContext.folders.length && (
+                      <div style={{padding:'20px', border:'1px dashed var(--border)', borderRadius:'10px', textAlign:'center', color:'var(--muted)', fontSize:'12px'}}>
+                        当前目录没有可显示内容。
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {goalExplorerContext.level === 2 && (
+                  <div className="goal-folder-look-grid">
+                    {goalExplorerContext.looks.map((goal) => (
+                      <div
+                        className="goal-folder-look-card"
+                        key={goal.folderKey || goal.id}
+                        onDoubleClick={() => onOpenTargetStudio && onOpenTargetStudio(goal)}
+                      >
+                        <div className="goal-folder-look-body">
+                          <div className="goal-folder-look-meta">
+                            <div><span className="goal-folder-look-label">形象：</span><span>{goal.requiredLook || '基础形象'}</span></div>
+                            <div><span className="goal-folder-look-label">可用分镜：</span><span>{goal.frameSeqs.length ? goal.frameSeqs.map((x) => `#${x}`).join('、') : '未绑定分镜'}</span></div>
+                            <div><span className="goal-folder-look-label">章节：</span><span>{goal.chapters.length ? goal.chapters.join('、') : '未关联'}</span></div>
+                            <div><span className="goal-folder-look-label">状态：</span><span>入库 {goal.approved} · 待定 {goal.draft}</span></div>
+                          </div>
+                          <div className="goal-folder-look-actions">
+                            {goal.frameSeqs.length > 1 && <span className="goal-folder-reuse-tag">可复用</span>}
+                            <button className="btn btn-primary btn-sm" onClick={() => onOpenTargetStudio && onOpenTargetStudio(goal)}>
+                              进入创作页
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    {!goalExplorerContext.looks.length && (
+                      <div style={{padding:'20px', border:'1px dashed var(--border)', borderRadius:'10px', textAlign:'center', color:'var(--muted)', fontSize:'12px'}}>
+                        当前目录没有形象任务。
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {tab !== 'characters' && !!sceneGoalCards.length && (
+              <div className="goal-scene-board">
+                <div className="goal-scene-title">场景目标</div>
+                <div className="goal-folder-look-grid">
+                  {sceneGoalCards.map((goal) => (
+                    <div className="goal-folder-look-card" key={goal.id}>
+                      <div className="goal-folder-look-body">
+                        <div className="goal-folder-look-meta">
+                          <div><span className="goal-folder-look-label">场景：</span><span>{goal.name}</span></div>
+                          <div><span className="goal-folder-look-label">分镜：</span><span>{goal.frameSeqs.length ? goal.frameSeqs.map((x) => `#${x}`).join('、') : '未关联'}</span></div>
+                          <div><span className="goal-folder-look-label">描述：</span><span>{goal.requiredLook || '基础场景'}</span></div>
+                        </div>
+                        <div className="goal-folder-look-actions">
+                          <button className="btn btn-primary btn-sm" onClick={() => onOpenTargetStudio && onOpenTargetStudio(goal)}>
+                            进入创作页
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {tab !== 'scenes' && !characterHierarchyRoots.length && (
+              <div style={{padding:'20px', border:'1px dashed var(--border)', borderRadius:'10px', textAlign:'center', color:'var(--muted)', fontSize:'12px'}}>
+                当前筛选下没有角色目标，请先提取素材或清空搜索条件。
+              </div>
+            )}
+            {tab === 'scenes' && !sceneGoalCards.length && (
+              <div style={{padding:'20px', border:'1px dashed var(--border)', borderRadius:'10px', textAlign:'center', color:'var(--muted)', fontSize:'12px'}}>
+                当前筛选下没有场景目标，请先提取素材或清空搜索条件。
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {assets && !onOpenTargetStudio && (
         <div className="card">
           <div className="card-header"><span className="step-num">2</span>提示词 & 图片管理</div>
           <div className="card-body">
@@ -607,26 +1088,45 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
             <div className="model-config-hint" style={{marginTop:'8px', marginBottom:'12px'}}>
               <div className="left">
                 <span>📐</span>
-                <span>项目统一画幅：{aspectMeta.label}（{aspectMeta.resolution}）</span>
+                <span>项目统一画幅：{aspectMeta.label}（{aspectMeta.resolution}） · 图片质量：{imageQuality.toUpperCase()}</span>
               </div>
-              <select
-                value={outputAspect}
-                disabled={savingAspect}
-                onChange={e => saveOutputAspect(e.target.value)}
-                style={{
-                  minWidth:'140px',
-                  background:'var(--paper2)',
-                  border:'1px solid var(--border)',
-                  color:'var(--ink)',
-                  borderRadius:'6px',
-                  padding:'6px 10px',
-                  fontSize:'12px'
-                }}
-              >
-                {OUTPUT_ASPECT_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
+              <div style={{display:'flex', gap:'8px', flexWrap:'wrap'}}>
+                <select
+                  value={outputAspect}
+                  disabled={savingAspect}
+                  onChange={e => saveOutputAspect(e.target.value)}
+                  style={{
+                    minWidth:'140px',
+                    background:'var(--paper2)',
+                    border:'1px solid var(--border)',
+                    color:'var(--ink)',
+                    borderRadius:'6px',
+                    padding:'6px 10px',
+                    fontSize:'12px'
+                  }}
+                >
+                  {OUTPUT_ASPECT_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+                <select
+                  value={imageQuality}
+                  disabled={savingImageQuality}
+                  onChange={e => saveImageQuality(e.target.value)}
+                  style={{
+                    minWidth:'160px',
+                    background:'var(--paper2)',
+                    border:'1px solid var(--border)',
+                    color:'var(--ink)',
+                    borderRadius:'6px',
+                    padding:'6px 10px',
+                    fontSize:'12px'
+                  }}
+                >
+                  <option value="2k">图片质量：2K</option>
+                  <option value="4k">图片质量：4K（失败自动降级2K）</option>
+                </select>
+              </div>
             </div>
             <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'10px'}}>
               生图阶段确定画幅后，角色图、场景图、后续视频提示词都会沿用同一比例，避免后裁切和补边。
@@ -864,6 +1364,41 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
                   />
                 </div>
 
+                <div style={{marginBottom:'12px'}}>
+                  <div className="vp-label">AI 对话生成提示词</div>
+                  <textarea
+                    value={wbAiAsk}
+                    onChange={e => setWbAiAsk(e.target.value)}
+                    placeholder="告诉 AI 你想改成什么效果，例如：角色站在雨夜路灯下，神情坚定，镜头轻微推近"
+                    rows={3}
+                    style={{width:'100%', resize:'vertical', fontSize:'12px', lineHeight:'1.6'}}
+                  />
+                  <div style={{display:'flex', gap:'8px', marginTop:'6px', flexWrap:'wrap'}}>
+                    <button className="btn btn-ghost btn-sm" onClick={askImagePromptAssistant} disabled={wbAiLoading || !wbEntityId}>
+                      {wbAiLoading ? '⏳ 生成中...' : '🤖 让 AI 生成提示词'}
+                    </button>
+                    {wbAiSuggestedPrompt && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setWbPrompt(wbAiSuggestedPrompt);
+                          toast('已自动填充到生图提示词', 'success');
+                        }}
+                      >
+                        ⤵️ 采用并自动填充
+                      </button>
+                    )}
+                  </div>
+                  {wbAiSuggestedPrompt && (
+                    <textarea
+                      value={wbAiSuggestedPrompt}
+                      readOnly
+                      rows={4}
+                      style={{width:'100%', resize:'vertical', fontSize:'12px', lineHeight:'1.6', marginTop:'6px', background:'var(--paper2)'}}
+                    />
+                  )}
+                </div>
+
                 {/* 操作按钮组 */}
                 <div style={{display:'flex', gap:'8px', marginBottom:'16px', flexWrap:'wrap'}}>
                   <button className="btn btn-primary" disabled={wbGenLoading || !imgApiKey} onClick={generateWorkbenchSession}>
@@ -1034,6 +1569,9 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
               />
             </div>
             <div className="tabs">
+              <button className={`tab ${tab==='all'?'active':''}`} onClick={() => setTab('all')}>
+                📋 全部
+              </button>
               <button className={`tab ${tab==='characters'?'active':''}`} onClick={() => setTab('characters')}>
                 👤 角色 ({chars.length})
               </button>
@@ -1043,7 +1581,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
             </div>
 
             {/* 角色列表 */}
-            {tab === 'characters' && (
+            {tab !== 'scenes' && (
               <>
                 <div className="asset-workflow-board">
                   <div className="workflow-item">
@@ -1216,7 +1754,7 @@ function AssetsPage({ project, apiKey, imgApiKey, toast, onUpdated, onOpenApiSet
             )}
 
             {/* 场景列表 */}
-            {tab === 'scenes' && (
+            {tab !== 'characters' && (
               <div className="assets-grid">
                 {filteredScenes.map(scene => {
                   const sp = scenePrompts.find(p => p.scene_id === scene.id);

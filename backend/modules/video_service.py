@@ -451,6 +451,7 @@ async def submit_video_generation(
     video_status_endpoint: str,
     payload_model_id: str,
     output_aspect: str,
+    output_resolution: str,
     ref_images: list[dict],          # [{kind, url, resolvedUrl, filename, label}]
     status_method: str = "GET",
     auto_download: bool = True,
@@ -468,7 +469,9 @@ async def submit_video_generation(
     api_key = (video_api_key or "").strip()
     endpoint = (video_endpoint or "").strip()
 
-    aspect_label = get_output_aspect_profile(output_aspect)["resolution_label"]
+    aspect_label = str(output_resolution or "").strip().upper()
+    if aspect_label not in {"720P", "1080P"}:
+        aspect_label = get_output_aspect_profile(output_aspect)["resolution_label"]
 
     # 使用 VideoAdapter 抽象层构建 payload
     adapter = get_video_adapter(video_model)

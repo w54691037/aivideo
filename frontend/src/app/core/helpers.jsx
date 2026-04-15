@@ -210,14 +210,14 @@ function hasExtractedAssetDefinitions(project) {
 const WORKFLOW_STEPS = [
   { id: 'global-settings', icon: '⚙️', label: '全局设定', page: 'global-settings' },
   { id: 'story', icon: '📖', label: '故事剧本', page: 'story' },
-  { id: 'assets', icon: '🎨', label: '场景角色道具', page: 'assets' },
+  { id: 'assets', icon: '🎨', label: '生图工作台', page: 'assets' },
   { id: 'asset-library', icon: '🗂️', label: '资产库', page: 'asset-library' },
   { id: 'storyboard', icon: '🎬', label: '分镜脚本', page: 'storyboard' },
   { id: 'video', icon: '🎥', label: '分镜视频', page: 'storyboard' },
   { id: 'preview', icon: '👁️', label: '视频预览', page: 'preview' },
 ];
 
-const NAV = [...WORKFLOW_STEPS];
+const NAV = WORKFLOW_STEPS.filter(step => !['global-settings', 'story'].includes(step.id));
 const PIPELINE_IDS = WORKFLOW_STEPS.map(x => x.id);
 
 function normalizeWorkflowStageId(stageId) {
@@ -241,7 +241,7 @@ function computeWorkflowStatus(project, stageStatus = {}) {
   const hasStory = storyText.length > 0 || storyChapters.length > 0;
   const hasGlobalSettings = !!(merged?.global_settings && typeof merged.global_settings === 'object');
   const base = {
-    'global-settings': hasGlobalSettings ? 'completed' : 'pending',
+    'global-settings': hasGlobalSettings ? 'completed' : 'completed',
     'story': hasStory ? 'completed' : 'pending',
     'assets': hasExtractedAssetDefinitions(merged) ? 'completed' : 'pending',
     'asset-library': hasAllCharacterAssets(merged) ? 'completed' : 'pending',
@@ -264,6 +264,7 @@ function computeWorkflowStatus(project, stageStatus = {}) {
 }
 
 function getWorkflowActiveStep(page, workflowStatus = {}) {
+  if (page === 'asset-target') return 'assets';
   if (page === 'storyboard') {
     return (workflowStatus.video === 'running' || workflowStatus.video === 'completed') ? 'video' : 'storyboard';
   }
@@ -335,4 +336,3 @@ function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
     backHint ? `背视图参考提示：${backHint}` : '',
   ].filter(Boolean).join('\n');
 }
-

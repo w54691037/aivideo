@@ -1,3 +1,5 @@
+import json
+
 from app.deps_assets import (
     app,
     HTTPException,
@@ -41,15 +43,18 @@ from app.deps_assets import (
     save_assets,
     save_settings,
     extract_assets,
+    extract_increment_assets,
     generate_image_prompts,
     regenerate_single_prompt,
     get_image_style,
     sync_asset_folders,
+    chat,
 )
 from modules.image_generation import (
     resolve_image_provider,
     generate_image_bytes,
 )
+from modules.resource_library_manager import sync_resource_library
 
 # ════════════════════════════════════════════════════
 # 素材提取
@@ -58,6 +63,9 @@ from modules.image_generation import (
 class ExtractRequest(BaseModel):
     project_id: str
     api_key: str
+    mode: str = "all"  # all | chapter-range
+    chapter_from: Optional[int] = None
+    chapter_to: Optional[int] = None
 
 
 @app.post("/api/assets/extract")
@@ -72,20 +80,145 @@ async def assets_extract(req: ExtractRequest):
     style = settings.get("style", dict(DEFAULT_STYLE))
     image_style = get_image_style(style)
     mc = _get_model_config(req.project_id, req.api_key)
-    previous_assets = get_assets(req.project_id)
-    assets = await extract_assets(
-        story["full_text"], mc["api_key"],
-        provider=mc["provider"], model_name=mc["model_name"],
-    )
-    prompts = await generate_image_prompts(
-        assets, mc["api_key"], image_style,
-        provider=mc["provider"], model_name=mc["model_name"],
-    )
-    assets["prompts"] = prompts
-    assets["extracted_chapter_count"] = len(story.get("chapters", []))
-    assets["extracted_chapter_indices"] = [ch["index"] for ch in story.get("chapters", [])]
+    previous_assets = get_assets(req.project_id) or {}
+
+    mode = (req.mode or "all").strip().lower()
+    if mode not in {"all", "chapter-range"}:
+        raise HTTPException(400, "mode 仅支持 all / chapter-range")
+
+    if mode == "chapter-range":
+        chapters = sorted((story or {}).get("chapters", []), key=lambda c: int(c.get("index", 0) or 0))
+        if not chapters:
+            raise HTTPException(400, "当前剧本没有可提取章节")
+
+        chapter_indices = [int(ch.get("index", 0) or 0) for ch in chapters if int(ch.get("index", 0) or 0) > 0]
+        min_idx = min(chapter_indices) if chapter_indices else 1
+        max_idx = max(chapter_indices) if chapter_indices else 1
+        start = int(req.chapter_from or min_idx)
+        end = int(req.chapter_to or start)
+        if start > end:
+            start, end = end, start
+        if start < min_idx or end > max_idx:
+            raise HTTPException(400, f"章节范围超出有效区间：{min_idx}-{max_idx}")
+
+        selected_chapters = [ch for ch in chapters if start <= int(ch.get("index", 0) or 0) <= end]
+        if not selected_chapters:
+            raise HTTPException(400, "未命中任何章节，请检查章节范围")
+
+        assets = json.loads(json.dumps(previous_assets)) if previous_assets else {}
+        assets.setdefault("characters", [])
+        assets.setdefault("scenes", [])
+        assets.setdefault("prompts", {"characters": [], "scenes": []})
+        assets["prompts"].setdefault("characters", [])
+        assets["prompts"].setdefault("scenes", [])
+
+        increment = await extract_increment_assets(
+            selected_chapters,
+            assets,
+            mc["api_key"],
+            provider=mc["provider"],
+            model_name=mc["model_name"],
+        )
+        new_chars = [x for x in (increment.get("characters") or []) if isinstance(x, dict)]
+        new_scenes = [x for x in (increment.get("scenes") or []) if isinstance(x, dict)]
+
+        existing_char_ids = {str(c.get("id", "")).strip() for c in assets.get("characters", []) if isinstance(c, dict)}
+        existing_scene_ids = {str(s.get("id", "")).strip() for s in assets.get("scenes", []) if isinstance(s, dict)}
+
+        chars_added = []
+        for char in new_chars:
+            cid = str(char.get("id", "")).strip()
+            if not cid or cid in existing_char_ids:
+                continue
+            assets["characters"].append(char)
+            existing_char_ids.add(cid)
+            chars_added.append(char)
+
+        scenes_added = []
+        for scene in new_scenes:
+            sid = str(scene.get("id", "")).strip()
+            if not sid or sid in existing_scene_ids:
+                continue
+            assets["scenes"].append(scene)
+            existing_scene_ids.add(sid)
+            scenes_added.append(scene)
+
+        if chars_added or scenes_added:
+            prompts_patch = await generate_image_prompts(
+                {"characters": chars_added, "scenes": scenes_added},
+                mc["api_key"],
+                image_style,
+                provider=mc["provider"],
+                model_name=mc["model_name"],
+            )
+
+            existing_char_prompt_ids = {
+                str(p.get("character_id", "")).strip()
+                for p in (assets.get("prompts", {}).get("characters", []) or [])
+                if isinstance(p, dict)
+            }
+            for prompt in (prompts_patch.get("characters") or []):
+                pid = str(prompt.get("character_id", "")).strip()
+                if not pid or pid in existing_char_prompt_ids:
+                    continue
+                assets["prompts"]["characters"].append(prompt)
+                existing_char_prompt_ids.add(pid)
+
+            existing_scene_prompt_ids = {
+                str(p.get("scene_id", "")).strip()
+                for p in (assets.get("prompts", {}).get("scenes", []) or [])
+                if isinstance(p, dict)
+            }
+            for prompt in (prompts_patch.get("scenes") or []):
+                pid = str(prompt.get("scene_id", "")).strip()
+                if not pid or pid in existing_scene_prompt_ids:
+                    continue
+                assets["prompts"]["scenes"].append(prompt)
+                existing_scene_prompt_ids.add(pid)
+
+        extracted_idx = set()
+        for idx in (assets.get("extracted_chapter_indices") or []):
+            try:
+                extracted_idx.add(int(idx))
+            except Exception:
+                continue
+        for ch in selected_chapters:
+            try:
+                extracted_idx.add(int(ch.get("index", 0) or 0))
+            except Exception:
+                continue
+        assets["extracted_chapter_indices"] = sorted(x for x in extracted_idx if x > 0)
+        assets["extracted_chapter_count"] = len(assets["extracted_chapter_indices"])
+        assets["last_extract_mode"] = "chapter-range"
+        assets["last_extract_range"] = {"from": start, "to": end}
+        assets["last_extract_added"] = {
+            "characters": len(chars_added),
+            "scenes": len(scenes_added),
+        }
+        assets["last_extract_at"] = _now_iso()
+    else:
+        assets = await extract_assets(
+            story["full_text"], mc["api_key"],
+            provider=mc["provider"], model_name=mc["model_name"],
+        )
+        prompts = await generate_image_prompts(
+            assets, mc["api_key"], image_style,
+            provider=mc["provider"], model_name=mc["model_name"],
+        )
+        assets["prompts"] = prompts
+        assets["extracted_chapter_count"] = len(story.get("chapters", []))
+        assets["extracted_chapter_indices"] = [ch["index"] for ch in story.get("chapters", [])]
+        assets["last_extract_mode"] = "all"
+        assets["last_extract_range"] = None
+        assets["last_extract_added"] = {
+            "characters": len(assets.get("characters", []) or []),
+            "scenes": len(assets.get("scenes", []) or []),
+        }
+        assets["last_extract_at"] = _now_iso()
+
     save_assets(req.project_id, assets)
     sync_asset_folders(req.project_id, assets, previous_assets)
+    sync_resource_library(req.project_id, assets=assets)
     # 发布完成事件
     await publish_pipeline_event(req.project_id, "assets", "completed", "素材提取完成")
     await _publish_asset_library_stage(req.project_id, assets)
@@ -124,6 +257,74 @@ async def regen_prompt(req: RegeneratePromptRequest):
                 scene["prompt"] = new_prompt
     save_assets(req.project_id, assets)
     return {"prompt": new_prompt}
+
+
+class PromptAssistantRequest(BaseModel):
+    project_id: str
+    api_key: str
+    entity_id: str
+    workflow_type: str = "text_driven"
+    current_prompt: str = ""
+    user_message: str = ""
+    ref_count: int = 0
+
+
+@app.post("/api/assets/prompt-assistant")
+async def assets_prompt_assistant(req: PromptAssistantRequest):
+    assets = get_assets(req.project_id) or {}
+    entity_id = (req.entity_id or "").strip()
+    entity = next((x for x in (assets.get("characters") or []) if str(x.get("id") or "") == entity_id), None)
+    category = "角色"
+    if not entity:
+        entity = next((x for x in (assets.get("scenes") or []) if str(x.get("id") or "") == entity_id), None)
+        category = "场景"
+    if not entity:
+        raise HTTPException(404, "未找到目标实体")
+
+    settings = get_settings(req.project_id) or {}
+    style = settings.get("style", {}) if isinstance(settings.get("style"), dict) else {}
+    style_base = str(style.get("base") or "").strip()
+    style_image = str(style.get("image") or "").strip()
+    mc = _get_model_config(req.project_id, req.api_key)
+
+    entity_name = str(entity.get("name") or entity_id)
+    entity_desc = str(entity.get("appearance") or entity.get("description") or "")
+    workflow_type = str(req.workflow_type or "text_driven").strip().lower()
+    ref_count = max(0, int(req.ref_count or 0))
+
+    system = (
+        "你是资深文生图提示词导演。"
+        "你的输出必须只有一段可直接用于生图的中文提示词，不要解释，不要编号，不要Markdown。"
+    )
+    user = (
+        f"项目风格基线：{style_base or '无'}\n"
+        f"项目图片风格规则：{style_image or '无'}\n"
+        f"目标类别：{category}\n"
+        f"目标名称：{entity_name}\n"
+        f"目标描述：{entity_desc}\n"
+        f"工作流：{workflow_type}\n"
+        f"参考图数量：{ref_count}\n"
+        f"当前提示词：{req.current_prompt or '无'}\n"
+        f"用户需求：{req.user_message or '请优化提示词，提升可控性与一致性'}\n\n"
+        "请输出最终提示词。要求："
+        "1) 明确构图、镜头、动作/状态；"
+        "2) 与目标描述一致，避免随意发挥；"
+        "3) 不写多余解释。"
+    )
+
+    text = await chat(
+        mc["api_key"],
+        system,
+        user,
+        max_tokens=1200,
+        provider=mc["provider"],
+        model_name=mc["model_name"],
+        bypass_cache=True,
+    )
+    suggested_prompt = str(text or "").strip().strip("`")
+    if suggested_prompt.startswith("json"):
+        suggested_prompt = suggested_prompt[4:].strip()
+    return {"suggested_prompt": suggested_prompt}
 
 
 # ── 资产库（approved_assets / generation_sessions / asset_groups）──
@@ -199,6 +400,7 @@ async def upload_asset(
     }
     _append_approved_asset(assets, entity_id, approved_item)
     save_assets(project_id, assets)
+    sync_resource_library(project_id, assets=assets)
     await _publish_asset_library_stage(project_id, assets)
     return approved_item
 
@@ -238,6 +440,7 @@ async def delete_assets(req: DeleteAssetsRequest):
 
     save_assets(project_id, assets)
     save_settings(project_id, settings)
+    sync_resource_library(project_id, assets=assets)
     await _publish_asset_library_stage(project_id, assets)
     return {"ok": True, "removed": removed, "unlocked_refs": unlocked_refs}
 
@@ -333,17 +536,39 @@ async def generate_asset_images(req: GenerateAssetRequest):
     for _ in range(batch_size):
         result_id = f"result_{uuid.uuid4().hex[:8]}"
         try:
-            img_bytes = await generate_image_bytes(
-                prompt_used,
-                req.img_api_key,
-                width=w,
-                height=h,
-                ref_images=ref_images_list if ref_images_list else None,
-                workflow_type=workflow_type,
-                strength=float(req.recipe.strength or 0.75),
-                provider=img_provider,
-                endpoint=img_endpoint,
-            )
+            actual_w, actual_h = w, h
+            fallback_used = False
+            try:
+                img_bytes = await generate_image_bytes(
+                    prompt_used,
+                    req.img_api_key,
+                    width=actual_w,
+                    height=actual_h,
+                    ref_images=ref_images_list if ref_images_list else None,
+                    workflow_type=workflow_type,
+                    strength=float(req.recipe.strength or 0.75),
+                    provider=img_provider,
+                    endpoint=img_endpoint,
+                )
+            except Exception:
+                # 4K 档位失败时自动降级 2K，避免整批失败
+                if max(actual_w, actual_h) >= 3000:
+                    actual_w = max(768, actual_w // 2)
+                    actual_h = max(768, actual_h // 2)
+                    img_bytes = await generate_image_bytes(
+                        prompt_used,
+                        req.img_api_key,
+                        width=actual_w,
+                        height=actual_h,
+                        ref_images=ref_images_list if ref_images_list else None,
+                        workflow_type=workflow_type,
+                        strength=float(req.recipe.strength or 0.75),
+                        provider=img_provider,
+                        endpoint=img_endpoint,
+                    )
+                    fallback_used = True
+                else:
+                    raise
             filename = generate_asset_filename(
                 project_id=req.project_id,
                 entity_id=req.entity_id,
@@ -366,6 +591,8 @@ async def generate_asset_images(req: GenerateAssetRequest):
                 "seed": req.recipe.seed,
                 "type": normalized_type,
                 "outfit_label": _sanitize_outfit_label(req.outfit_label),
+                "image_size": {"width": actual_w, "height": actual_h},
+                "fallback_used": fallback_used,
             })
         except Exception as e:
             results.append({
@@ -448,6 +675,7 @@ async def approve_generation_result(req: ApproveGenerationResultRequest):
     }
     _append_approved_asset(assets, req.entity_id, approved_item)
     save_assets(req.project_id, assets)
+    sync_resource_library(req.project_id, assets=assets)
     await _publish_asset_library_stage(req.project_id, assets)
     return {"ok": True, "approved_asset": approved_item}
 
@@ -459,6 +687,7 @@ class UpdateGenerationResultStatusRequest(BaseModel):
     result_id: str
     status: str  # draft / approved / rejected
     note: str = ""
+    used_in_frames: list[str] = Field(default_factory=list)
 
 
 @app.post("/api/assets/result-status")
@@ -497,7 +726,7 @@ async def update_generation_result_status(req: UpdateGenerationResultStatusReque
             "source_note": session.get("source_note") or "",
             "generation_session_id": req.session_id,
             "approved_at": _now_iso(),
-            "used_in_frames": [],
+            "used_in_frames": [x for x in req.used_in_frames if isinstance(x, str)],
         }
         _append_approved_asset(assets, req.entity_id, approved_asset)
     else:
@@ -511,6 +740,7 @@ async def update_generation_result_status(req: UpdateGenerationResultStatusReque
                     save_settings(req.project_id, settings)
 
     save_assets(req.project_id, assets)
+    sync_resource_library(req.project_id, assets=assets)
     await _publish_asset_library_stage(req.project_id, assets)
     return {
         "ok": True,
@@ -744,5 +974,7 @@ async def compose_asset_group(group_id: str, project_id: str, entity_id: str = "
     group["composed_at"] = _now_iso()
     group["updated_at"] = _now_iso()
     save_assets(project_id, assets)
+    if composed_asset:
+        sync_resource_library(project_id, assets=assets)
     await _publish_asset_library_stage(project_id, assets)
     return {"ok": True, "group_id": group_id, "composed_url": url, "composed_asset": composed_asset}

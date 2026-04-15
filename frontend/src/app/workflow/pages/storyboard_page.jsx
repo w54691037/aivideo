@@ -16,6 +16,11 @@ function StoryboardPage({
   const [assetLibrary, setAssetLibrary] = useState(null);
   const [filterChapter, setFilterChapter] = useState('');
   const [videoModel, setVideoModel] = useState(project?.video_model || project?.storyboard?.video_model || 'seedance2.0');
+  const [videoResolution, setVideoResolution] = useState(
+    String(project?.storyboard_settings?.video_resolution || project?.global_settings?.default_params?.video_quality || '1080p')
+      .trim()
+      .toUpperCase() === '720P' ? '720P' : '1080P'
+  );
   const [outputAspect, setOutputAspect] = useState(
     normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
   );
@@ -33,6 +38,11 @@ function StoryboardPage({
   const [templateContent, setTemplateContent] = useState('');
   const [editingTemplate, setEditingTemplate] = useState(false);
   const [templateTab, setTemplateTab] = useState('select');
+  const [newTemplateName, setNewTemplateName] = useState('');
+  const [creatingTemplate, setCreatingTemplate] = useState(false);
+  const [templateAiAsk, setTemplateAiAsk] = useState('');
+  const [templateAiLoading, setTemplateAiLoading] = useState(false);
+  const [templateAiSuggested, setTemplateAiSuggested] = useState('');
 
   const [globalBase, setGlobalBase] = useState('');
   const [extractingBase, setExtractingBase] = useState(false);
@@ -48,15 +58,20 @@ function StoryboardPage({
   const { startVideoPoll } = useVideoPoll();
 
   useEffect(() => {
-    if (project?.storyboard) {
-      setStoryboard(project.storyboard);
-      if (project.storyboard.global_base) setGlobalBase(project.storyboard.global_base);
-      if (project.storyboard.template_name) setSelectedTemplate(project.storyboard.template_name);
-    }
+    setStoryboard(project?.storyboard || null);
+    if (project?.storyboard?.global_base) setGlobalBase(project.storyboard.global_base);
+    else setGlobalBase(project?.storyboard_settings?.global_base || '');
+    if (project?.storyboard?.template_name) setSelectedTemplate(project.storyboard.template_name);
+    else if (project?.storyboard_settings?.template_name) setSelectedTemplate(project.storyboard_settings.template_name);
     setReferenceUploading({});
     setReferenceLocking({});
     // 修复问题6：project 更新时只更新模型/画幅配置，不直接覆盖 videoResults
     setVideoModel(project?.video_model || project?.storyboard?.video_model || 'seedance2.0');
+    setVideoResolution(
+      String(project?.storyboard_settings?.video_resolution || project?.global_settings?.default_params?.video_quality || '1080p')
+        .trim()
+        .toUpperCase() === '720P' ? '720P' : '1080P'
+    );
     setOutputAspect(
       normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
     );
@@ -73,8 +88,13 @@ function StoryboardPage({
       planUnsubRef.current();
       planUnsubRef.current = null;
     }
+    setFilterChapter('');
+    setVideoGenerating({});
     loadTemplates();
-  }, [project]);
+    setNewTemplateName('');
+    setTemplateAiAsk('');
+    setTemplateAiSuggested('');
+  }, [project?.id, project?.storyboard, project?.video_model, project?.storyboard_settings?.output_aspect]);
 
   useEffect(() => {
     if (project?.storyboard_settings?.global_base && !globalBase) {
@@ -109,16 +129,75 @@ function StoryboardPage({
 
   async function saveTemplateContent() {
     try {
-      await fetch(`${API}/api/templates/${encodeURIComponent(selectedTemplate)}`, {
+      const res = await fetch(`${API}/api/templates/${encodeURIComponent(selectedTemplate)}`, {
         method: 'PUT',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({content: templateContent})
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '保存失败');
       toast('模板已保存', 'success');
       setEditingTemplate(false);
+      setTemplateAiSuggested('');
     } catch(e) {
-      toast('保存失败', 'error');
+      toast(`保存失败：${e.message || e}`, 'error');
     }
+  }
+
+  async function createTemplate() {
+    const name = String(newTemplateName || '').trim();
+    if (!name) return toast('请输入模板名称', 'error');
+    if (/[\\/:*?"<>|]/.test(name)) {
+      return toast('模板名称不能包含 \\ / : * ? " < > |', 'error');
+    }
+    setCreatingTemplate(true);
+    try {
+      const res = await fetch(`${API}/api/templates/${encodeURIComponent(name)}/create`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '新建模板失败');
+      await loadTemplates();
+      setSelectedTemplate(name);
+      await loadTemplateContent(name);
+      setTemplateTab('edit');
+      setEditingTemplate(true);
+      setNewTemplateName('');
+      setTemplateAiAsk('');
+      setTemplateAiSuggested('');
+      toast('模板已新建，可直接编辑并保存', 'success');
+    } catch (e) {
+      toast(`新建失败：${e.message || e}`, 'error');
+    }
+    setCreatingTemplate(false);
+  }
+
+  async function askTemplateAssistant() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!project?.id) return toast('缺少项目ID', 'error');
+    setTemplateAiLoading(true);
+    try {
+      const res = await fetch(`${API}/api/storyboard/template-assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          api_key: apiKey,
+          template_name: selectedTemplate,
+          current_content: templateContent,
+          user_message: templateAiAsk,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '模板建议生成失败');
+      const suggestion = String(data.suggested_template || '').trim();
+      if (!suggestion) throw new Error('AI 未返回有效模板');
+      setTemplateAiSuggested(suggestion);
+      toast('已生成模板建议，可一键填充', 'success');
+    } catch (e) {
+      toast(`AI 生成失败：${e.message || e}`, 'error');
+    }
+    setTemplateAiLoading(false);
   }
 
   async function loadImages() {
@@ -242,6 +321,22 @@ function StoryboardPage({
       const data = await res.json();
       setVideoResults(data.videos || []);
     } catch (_) {}
+  }
+
+  async function deleteVideoRecord(videoId) {
+    if (!project?.id || !videoId) return;
+    const ok = window.confirm('确认删除这个视频结果吗？删除后不可恢复。');
+    if (!ok) return;
+    try {
+      const res = await fetch(`${API}/api/videos/${project.id}/${videoId}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '删除失败');
+      await loadVideoResults();
+      toast('视频已删除', 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast(`删除失败：${e.message || e}`, 'error');
+    }
   }
 
   async function extractGlobalBase() {
@@ -398,6 +493,33 @@ function StoryboardPage({
     setRegenLoading(r => ({...r, [frameId]: false}));
   }
 
+  async function updateFrame(frameId, patch = {}) {
+    if (!project?.id || !frameId) return null;
+    const body = {
+      project_id: project.id,
+      frame_id: frameId,
+      duration: patch.duration ?? '',
+      video_prompt: patch.video_prompt ?? '',
+    };
+    const res = await fetch(`${API}/api/storyboard/update-frame`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || '保存分镜失败');
+    const nextFrame = data.frame || null;
+    if (nextFrame) {
+      setStoryboard(prev => {
+        if (!prev) return prev;
+        const frames = (prev.frames || []).map(f => (f.id === frameId ? { ...f, ...nextFrame } : f));
+        return { ...prev, frames };
+      });
+    }
+    onUpdated && onUpdated();
+    return nextFrame;
+  }
+
   async function saveVideoModel(nextModel) {
     if (!project?.id) return;
     setSavingVideoModel(true);
@@ -405,13 +527,19 @@ function StoryboardPage({
       const res = await fetch(`${API}/api/video-model-config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: project.id, video_model: nextModel, output_aspect: outputAspect })
+        body: JSON.stringify({
+          project_id: project.id,
+          video_model: nextModel,
+          output_aspect: outputAspect,
+          output_resolution: videoResolution,
+        })
       });
       let data = {};
       try { data = await res.json(); } catch (_) {}
       if (!res.ok) throw new Error(data.detail || '保存失败');
       setVideoModel(data.video_model || nextModel);
       setOutputAspect(normalizeOutputAspect(data.output_aspect || outputAspect));
+      setVideoResolution(String(data.output_resolution || videoResolution || '1080P').toUpperCase() === '720P' ? '720P' : '1080P');
       toast('视频模型已切换', 'success');
       onUpdated && onUpdated();
     } catch (e) {
@@ -428,17 +556,53 @@ function StoryboardPage({
       const res = await fetch(`${API}/api/video-model-config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: project.id, video_model: currentModel, output_aspect: nextAspect })
+        body: JSON.stringify({
+          project_id: project.id,
+          video_model: currentModel,
+          output_aspect: nextAspect,
+          output_resolution: videoResolution,
+        })
       });
       let data = {};
       try { data = await res.json(); } catch (_) {}
       if (!res.ok) throw new Error(data.detail || '保存失败');
       const normalizedAspect = normalizeOutputAspect(data.output_aspect || nextAspect);
       setOutputAspect(normalizedAspect);
+      setVideoResolution(String(data.output_resolution || videoResolution || '1080P').toUpperCase() === '720P' ? '720P' : '1080P');
       if (storyboard) {
         setStoryboard(prev => prev ? { ...prev, output_aspect: normalizedAspect } : prev);
       }
       toast('输出画幅已切换', 'success');
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast('切换失败：' + e.message, 'error');
+    }
+    setSavingVideoModel(false);
+  }
+
+  async function saveVideoResolution(nextResolution) {
+    if (!project?.id) return;
+    setSavingVideoModel(true);
+    try {
+      const currentModel = videoModel || 'seedance2.0';
+      const currentAspect = outputAspect || '16:9';
+      const normalizedRes = String(nextResolution || '').trim().toUpperCase() === '720P' ? '720P' : '1080P';
+      const res = await fetch(`${API}/api/video-model-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          video_model: currentModel,
+          output_aspect: currentAspect,
+          output_resolution: normalizedRes,
+        })
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) throw new Error(data.detail || '保存失败');
+      const savedRes = String(data.output_resolution || normalizedRes).toUpperCase() === '720P' ? '720P' : '1080P';
+      setVideoResolution(savedRes);
+      toast('视频清晰度已切换', 'success');
       onUpdated && onUpdated();
     } catch (e) {
       toast('切换失败：' + e.message, 'error');
@@ -583,6 +747,17 @@ function StoryboardPage({
                 当前选择：<strong>{selectedTemplate}</strong>
                 · AI 生成分镜提示词时将严格遵守此模板的写作规则
               </div>
+              <div style={{display:'flex', gap:'8px', marginTop:'10px', flexWrap:'wrap'}}>
+                <input
+                  value={newTemplateName}
+                  onChange={e => setNewTemplateName(e.target.value)}
+                  placeholder="新模板名称（如：悬疑纪实）"
+                  style={{minWidth:'220px'}}
+                />
+                <button className="btn btn-ghost btn-sm" onClick={createTemplate} disabled={creatingTemplate}>
+                  {creatingTemplate ? '⏳ 新建中...' : '➕ 新建模板'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -599,6 +774,48 @@ function StoryboardPage({
                     </>
                   : <button className="btn btn-ghost btn-sm" onClick={() => setEditingTemplate(true)}>✏️ 编辑</button>
                 }
+              </div>
+              <div style={{marginBottom:'8px'}}>
+                <textarea
+                  value={templateAiAsk}
+                  onChange={e => setTemplateAiAsk(e.target.value)}
+                  rows={2}
+                  placeholder="告诉 AI 你希望模板偏向什么，例如：快节奏短镜头、口语台词、更强环境音"
+                  style={{width:'100%', resize:'vertical', fontSize:'12px', lineHeight:'1.6'}}
+                />
+                <div style={{display:'flex', gap:'8px', marginTop:'6px', flexWrap:'wrap'}}>
+                  <button className="btn btn-ghost btn-sm" onClick={askTemplateAssistant} disabled={templateAiLoading}>
+                    {templateAiLoading ? '⏳ 生成中...' : '🤖 AI生成模板'}
+                  </button>
+                  {templateAiSuggested && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        setTemplateContent(templateAiSuggested);
+                        setEditingTemplate(true);
+                        toast('已自动填充到模板编辑区', 'success');
+                      }}
+                    >
+                      ⤵️ 采用并填充
+                    </button>
+                  )}
+                </div>
+                {templateAiSuggested && (
+                  <textarea
+                    value={templateAiSuggested}
+                    readOnly
+                    rows={6}
+                    style={{
+                      width:'100%',
+                      resize:'vertical',
+                      fontSize:'12px',
+                      lineHeight:'1.6',
+                      marginTop:'6px',
+                      background:'var(--paper2)',
+                      fontFamily:'JetBrains Mono, monospace',
+                    }}
+                  />
+                )}
               </div>
               <textarea
                 value={templateContent}
@@ -690,6 +907,19 @@ function StoryboardPage({
                 {OUTPUT_ASPECT_OPTIONS.map(opt => (
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
+              </select>
+              <select
+                value={videoResolution}
+                disabled={savingVideoModel}
+                onChange={e => saveVideoResolution(e.target.value)}
+                style={{
+                  minWidth:'120px', background:'var(--paper2)',
+                  border:'1px solid var(--border)', color:'var(--ink)',
+                  borderRadius:'6px', padding:'6px 10px', fontSize:'12px'
+                }}
+              >
+                <option value="720P">720P</option>
+                <option value="1080P">1080P</option>
               </select>
             </div>
           </div>
@@ -866,6 +1096,7 @@ function StoryboardPage({
                     <FrameCard
                       key={frame.id}
                       projectId={project?.id || ''}
+                      apiKey={apiKey}
                       frame={frame}
                       images={images}
                       assets={{ ...(project?.assets || {}), ...(assetLibrary || {}) }}
@@ -877,8 +1108,10 @@ function StoryboardPage({
                       outputAspect={activeOutputAspect}
                       frameVideo={frameVideoMap[frame.id] || null}
                       onGenerateVideo={generateVideoForFrame}
+                      onDeleteVideo={deleteVideoRecord}
                       generatingVideo={!!videoGenerating[frame.id]}
                       videoGenEnabled={!!videoApiKey && !!videoApiEndpoint}
+                      onUpdateFrame={updateFrame}
                       onUploadReference={(category, itemId) => uploadAndLockReference(category, itemId, frame.id)}
                       onLockAssetReference={(category, itemId, assetId) => lockAssetReference(category, itemId, assetId, frame.id)}
                       referenceUploadState={{ ...referenceUploading, ...referenceLocking }}

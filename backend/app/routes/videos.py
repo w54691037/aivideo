@@ -59,6 +59,26 @@ def _find_persisted_video_record(task_id: str):
                 return pid, rec
     return "", None
 
+
+def _normalize_video_resolution_label(value: str) -> str:
+    v = str(value or "").strip().upper()
+    return v if v in {"720P", "1080P"} else "1080P"
+
+
+def _append_duration_hint(prompt: str, frame: dict) -> str:
+    base = str(prompt or "").strip()
+    duration = str((frame or {}).get("duration") or "").strip()
+    recommended = str((frame or {}).get("recommended_duration") or "").strip()
+    if not duration:
+        return base
+    if "时长" in base:
+        return base
+    if recommended and recommended != duration:
+        line = f"镜头时长：{duration}（系统建议：{recommended}）。"
+    else:
+        line = f"镜头时长：{duration}。"
+    return f"{base}\n{line}".strip()
+
 @app.get("/api/videos/{project_id}")
 async def list_video_results(project_id: str):
     return {"videos": get_video_results(project_id)}
@@ -145,10 +165,18 @@ async def generate_video_from_frame(req: GenerateVideoRequest):
         raise HTTPException(404, "分镜不存在")
 
     output_aspect = _get_output_aspect(req.project_id)
+    settings = get_settings(req.project_id) or {}
+    gs = settings.get("global_settings") if isinstance(settings.get("global_settings"), dict) else {}
+    dp = gs.get("default_params") if isinstance(gs.get("default_params"), dict) else {}
+    video_resolution = _normalize_video_resolution_label(
+        (settings.get("storyboard_settings") or {}).get("video_resolution")
+        or dp.get("video_quality")
+    )
     video_model = _get_video_model(req.project_id)
     refs = _build_frame_refs(req.project_id, frame)
     raw_prompt = _get_frame_prompt_text(frame)
     prompt = _normalize_prompt_with_aspect(_strip_inline_refs(raw_prompt), output_aspect)
+    prompt = _append_duration_hint(prompt, frame)
 
     # 组装引用图列表
     ref_images = list(refs["characters"])
@@ -184,6 +212,7 @@ async def generate_video_from_frame(req: GenerateVideoRequest):
         video_status_endpoint=req.video_status_endpoint,
         payload_model_id=req.video_model_id,
         output_aspect=output_aspect,
+        output_resolution=video_resolution,
         ref_images=ref_images,
         status_method=req.status_method,
         auto_download=req.auto_download,

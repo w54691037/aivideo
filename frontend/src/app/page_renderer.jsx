@@ -6,6 +6,9 @@ function renderAppPage({
   refreshProject,
   setPage,
   setShowApiSettings,
+  assetStudioTarget,
+  openAssetStudioTarget,
+  closeAssetStudioTarget,
   syncRuntimeApiFromGlobalSettings,
   apiKey,
   imgApiKey,
@@ -52,8 +55,23 @@ function renderAppPage({
       <AssetsPage
         {...commonProps}
         imgApiKey={imgApiKey}
+        onOpenTargetStudio={openAssetStudioTarget}
         onOpenApiSettings={() => setShowApiSettings(true)}
         onUpdated={refreshProject}
+      />
+    );
+  }
+  if (page === 'asset-target') {
+    return (
+      <AssetTargetStudioPage
+        project={mergedProject}
+        target={assetStudioTarget}
+        apiKey={apiKey}
+        imgApiKey={imgApiKey}
+        toast={toast}
+        onBack={closeAssetStudioTarget}
+        onUpdated={refreshProject}
+        onOpenApiSettings={() => setShowApiSettings(true)}
       />
     );
   }

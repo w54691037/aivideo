@@ -1,0 +1,170 @@
+/* 效果系统 - 漫剧AI工作室设计token */
+/* 包含边框半径、阴影、过渡、模糊等视觉效果变量 */
+
+:root {
+  /* ===== 边框半径系统 ===== */
+  /* 基于4px基数的边框半径比例 */
+  --radius-unit: 4px;
+
+  /* 边框半径比例 */
+  --radius-none: 0;
+  --radius-xs: calc(var(--radius-unit) * 0.5);  /* 2px */
+  --radius-sm: var(--radius-unit);              /* 4px */
+  --radius-md: calc(var(--radius-unit) * 2);    /* 8px */
+  --radius-lg: calc(var(--radius-unit) * 2.5);  /* 10px */
+  --radius-xl: calc(var(--radius-unit) * 4);    /* 16px */
+  --radius-full: 9999px;                        /* 完全圆角 */
+
+  /* 语义化边框半径 */
+  --radius-button: var(--radius-md);            /* 按钮：8px */
+  --radius-input: var(--radius-sm);             /* 输入框：4px */
+  --radius-card: var(--radius-md);              /* 卡片：8px */
+  --radius-modal: var(--radius-lg);             /* 模态框：10px */
+  --radius-badge: var(--radius-full);           /* 徽章：完全圆角 */
+
+  /* ===== 阴影系统 ===== */
+  /* 基于颜色系统的阴影变量 */
+  --shadow-color: var(--color-shadow-light);
+  --shadow-color-medium: var(--color-shadow-medium);
+  --shadow-color-heavy: var(--color-shadow-heavy);
+
+  /* 阴影层级 */
+  --shadow-xs: 0 1px 2px var(--shadow-color);
+  --shadow-sm: 0 2px 4px var(--shadow-color);
+  --shadow-md: 0 4px 8px var(--shadow-color);
+  --shadow-lg: 0 8px 16px var(--shadow-color);
+  --shadow-xl: 0 12px 24px var(--shadow-color);
+  --shadow-2xl: 0 20px 40px var(--shadow-color);
+
+  /* 内阴影 */
+  --shadow-inner: inset 0 2px 4px var(--shadow-color);
+  --shadow-inner-sm: inset 0 1px 2px var(--shadow-color);
+
+  /* 特殊阴影 */
+  --shadow-button: 0 2px 4px var(--shadow-color);
+  --shadow-card: 0 4px 12px var(--shadow-color);
+  --shadow-modal: 0 10px 30px var(--shadow-color-heavy);
+  --shadow-floating: 0 20px 60px var(--shadow-color-heavy);
+
+  /* ===== 过渡系统 ===== */
+  /* 过渡时长 */
+  --transition-duration-fast: 150ms;
+  --transition-duration-normal: 250ms;
+  --transition-duration-slow: 350ms;
+
+  /* 过渡缓动函数 */
+  --transition-easing-linear: linear;
+  --transition-easing-ease: ease;
+  --transition-easing-ease-in: ease-in;
+  --transition-easing-ease-out: ease-out;
+  --transition-easing-ease-in-out: ease-in-out;
+  --transition-easing-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 语义化过渡 */
+  --transition-button: all var(--transition-duration-fast) var(--transition-easing-ease-out);
+  --transition-card: all var(--transition-duration-normal) var(--transition-easing-smooth);
+  --transition-modal: all var(--transition-duration-slow) var(--transition-easing-smooth);
+
+  /* ===== 模糊效果 ===== */
+  --blur-sm: blur(4px);
+  --blur-md: blur(8px);
+  --blur-lg: blur(16px);
+  --blur-xl: blur(24px);
+
+  /* 语义化模糊 */
+  --blur-backdrop: var(--blur-md);
+  --blur-glass: var(--blur-sm);
+}
+
+/* ===== 效果实用类 ===== */
+/* 这些类可以直接在HTML中使用，便于快速应用效果 */
+
+/* 边框半径类 */
+.rounded-none { border-radius: var(--radius-none); }
+.rounded-xs { border-radius: var(--radius-xs); }
+.rounded-sm { border-radius: var(--radius-sm); }
+.rounded-md { border-radius: var(--radius-md); }
+.rounded-lg { border-radius: var(--radius-lg); }
+.rounded-xl { border-radius: var(--radius-xl); }
+.rounded-full { border-radius: var(--radius-full); }
+
+/* 圆角方向类 */
+.rounded-t-md { border-top-left-radius: var(--radius-md); border-top-right-radius: var(--radius-md); }
+.rounded-b-md { border-bottom-left-radius: var(--radius-md); border-bottom-right-radius: var(--radius-md); }
+.rounded-l-md { border-top-left-radius: var(--radius-md); border-bottom-left-radius: var(--radius-md); }
+.rounded-r-md { border-top-right-radius: var(--radius-md); border-bottom-right-radius: var(--radius-md); }
+
+/* 阴影类 */
+.shadow-xs { box-shadow: var(--shadow-xs); }
+.shadow-sm { box-shadow: var(--shadow-sm); }
+.shadow-md { box-shadow: var(--shadow-md); }
+.shadow-lg { box-shadow: var(--shadow-lg); }
+.shadow-xl { box-shadow: var(--shadow-xl); }
+.shadow-2xl { box-shadow: var(--shadow-2xl); }
+.shadow-inner { box-shadow: var(--shadow-inner); }
+.shadow-inner-sm { box-shadow: var(--shadow-inner-sm); }
+
+/* 特殊阴影类 */
+.shadow-button { box-shadow: var(--shadow-button); }
+.shadow-card { box-shadow: var(--shadow-card); }
+.shadow-modal { box-shadow: var(--shadow-modal); }
+.shadow-floating { box-shadow: var(--shadow-floating); }
+
+/* 过渡类 */
+.transition-fast { transition: var(--transition-button); }
+.transition-normal { transition: var(--transition-card); }
+.transition-slow { transition: var(--transition-modal); }
+
+/* 过渡属性类 */
+.transition-all { transition-property: all; }
+.transition-colors { transition-property: color, background-color, border-color; }
+.transition-opacity { transition-property: opacity; }
+.transition-transform { transition-property: transform; }
+
+/* 过渡时长类 */
+.duration-fast { transition-duration: var(--transition-duration-fast); }
+.duration-normal { transition-duration: var(--transition-duration-normal); }
+.duration-slow { transition-duration: var(--transition-duration-slow); }
+
+/* 过渡缓动类 */
+.easing-linear { transition-timing-function: var(--transition-easing-linear); }
+.easing-ease { transition-timing-function: var(--transition-easing-ease); }
+.easing-ease-in { transition-timing-function: var(--transition-easing-ease-in); }
+.easing-ease-out { transition-timing-function: var(--transition-easing-ease-out); }
+.easing-ease-in-out { transition-timing-function: var(--transition-easing-ease-in-out); }
+.easing-smooth { transition-timing-function: var(--transition-easing-smooth); }
+
+/* 模糊类 */
+.blur-sm { backdrop-filter: var(--blur-sm); }
+.blur-md { backdrop-filter: var(--blur-md); }
+.blur-lg { backdrop-filter: var(--blur-lg); }
+.blur-xl { backdrop-filter: var(--blur-xl); }
+
+/* 语义化模糊类 */
+.backdrop-blur { backdrop-filter: var(--blur-backdrop); }
+.glass-effect { backdrop-filter: var(--blur-glass); }
+
+/* ===== 响应式效果调整 ===== */
+/* 为移动端设备优化效果 */
+@media (max-width: 768px) {
+  :root {
+    /* 移动端阴影稍轻 */
+    --shadow-md: 0 2px 6px var(--shadow-color);
+    --shadow-lg: 0 4px 12px var(--shadow-color);
+    --shadow-xl: 0 6px 18px var(--shadow-color);
+
+    /* 移动端过渡稍快 */
+    --transition-duration-normal: 200ms;
+    --transition-duration-slow: 300ms;
+  }
+}
+
+/* ===== 效果使用示例说明 ===== */
+/*
+使用指南：
+1. 优先使用语义化变量（如 --radius-card, --shadow-card）而非具体数值
+2. 对于微调，使用基础比例变量（如 --radius-md, --shadow-md）
+3. 响应式设计使用媒体查询中的变量覆盖
+4. 实用类适合快速原型开发和样式覆盖
+5. 确保阴影层级符合视觉层次（卡片<模态框<浮动元素）
+*/

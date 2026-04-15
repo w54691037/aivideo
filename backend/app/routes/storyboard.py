@@ -127,6 +127,22 @@ def _build_common_context(project_id: str, req_template: str, req_global_base: s
     }
 
 
+def _ensure_frame_duration_meta(storyboard: dict) -> dict:
+    frames = storyboard.get("frames") if isinstance(storyboard, dict) else None
+    if not isinstance(frames, list):
+        return storyboard
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        duration = str(frame.get("duration") or "").strip()
+        recommended = str(frame.get("recommended_duration") or "").strip()
+        if duration and not recommended:
+            frame["recommended_duration"] = duration
+        elif recommended and not duration:
+            frame["duration"] = recommended
+    return storyboard
+
+
 # ── 阶段一：生成分镜规划 ──
 
 @app.post("/api/storyboard/plan")
@@ -237,6 +253,7 @@ async def storyboard_generate_from_plan(req: StoryboardGenerateFromPlanRequest):
                 "video_model": ctx["video_model"],
                 "output_aspect": ctx["output_aspect"],
             }
+            storyboard = _ensure_frame_duration_meta(storyboard)
             save_storyboard(req.project_id, storyboard)
 
             settings = get_settings(req.project_id)
@@ -371,6 +388,7 @@ async def storyboard_generate(req: StoryboardRequest):
         "output_aspect": ctx["output_aspect"],
         "plan": plan,
     }
+    storyboard = _ensure_frame_duration_meta(storyboard)
     save_storyboard(req.project_id, storyboard)
     # 发布完成事件
     await publish_pipeline_event(req.project_id, "storyboard", "completed", "分镜生成完成")
@@ -450,3 +468,167 @@ async def regen_frame_v2(req: RegenFrameV2Request):
     storyboard["output_aspect"] = output_aspect
     save_storyboard(req.project_id, storyboard)
     return {"video_prompt": new_prompt.strip()}
+
+
+class UpdateStoryboardFrameRequest(BaseModel):
+    project_id: str
+    frame_id: str
+    duration: str = ""
+    video_prompt: str = ""
+
+
+@app.post("/api/storyboard/update-frame")
+async def update_storyboard_frame(req: UpdateStoryboardFrameRequest):
+    storyboard = get_storyboard(req.project_id)
+    if not storyboard:
+        raise HTTPException(400, "请先生成分镜")
+    frames = storyboard.get("frames") or []
+    frame = next((f for f in frames if str(f.get("id") or "") == req.frame_id), None)
+    if not frame:
+        raise HTTPException(404, "分镜帧不存在")
+
+    has_changes = False
+
+    if req.duration is not None:
+        new_duration = str(req.duration or "").strip()
+        old_duration = str(frame.get("duration") or "").strip()
+        if new_duration and new_duration != old_duration:
+            if not str(frame.get("recommended_duration") or "").strip() and old_duration:
+                frame["recommended_duration"] = old_duration
+            frame["duration"] = new_duration
+            has_changes = True
+
+    if req.video_prompt is not None:
+        new_prompt = str(req.video_prompt or "").strip()
+        if new_prompt:
+            old_prompt_obj = frame.get("video_prompt")
+            old_prompt = ""
+            if isinstance(old_prompt_obj, str):
+                old_prompt = old_prompt_obj.strip()
+            elif isinstance(old_prompt_obj, dict):
+                old_prompt = str(old_prompt_obj.get("full_prompt") or "").strip()
+            if new_prompt != old_prompt:
+                if isinstance(old_prompt_obj, dict):
+                    next_prompt = dict(old_prompt_obj)
+                    next_prompt["full_prompt"] = new_prompt
+                    frame["video_prompt"] = next_prompt
+                else:
+                    frame["video_prompt"] = new_prompt
+                has_changes = True
+
+    if has_changes:
+        save_storyboard(req.project_id, storyboard)
+    return {"ok": True, "frame": frame, "updated": has_changes}
+
+
+class StoryboardPromptAssistantRequest(BaseModel):
+    project_id: str
+    api_key: str
+    frame_id: str
+    current_prompt: str = ""
+    user_message: str = ""
+
+
+@app.post("/api/storyboard/prompt-assistant")
+async def storyboard_prompt_assistant(req: StoryboardPromptAssistantRequest):
+    storyboard = get_storyboard(req.project_id)
+    if not storyboard:
+        raise HTTPException(400, "请先生成分镜")
+    frame = next((f for f in (storyboard.get("frames") or []) if str(f.get("id") or "") == req.frame_id), None)
+    if not frame:
+        raise HTTPException(404, "分镜帧不存在")
+
+    mc = _get_model_config(req.project_id, req.api_key)
+    settings = get_settings(req.project_id) or {}
+    output_aspect = normalize_output_aspect((settings.get("storyboard_settings") or {}).get("output_aspect"))
+    output_aspect_desc = get_output_aspect_desc(output_aspect)
+    video_model = _get_video_model(req.project_id)
+    video_model_label = VIDEO_MODEL_PROFILES[video_model]["label"]
+    ref_hint = get_v2_reference_hint(video_model)
+
+    system = (
+        "你是漫剧分镜提示词导演。"
+        "输出必须只有一段可直接用于视频生成的中文提示词，不要解释，不要Markdown。"
+    )
+    user = (
+        f"镜头ID：{req.frame_id}\n"
+        f"章节：{frame.get('chapter', '')}\n"
+        f"场景说明：{frame.get('scene_description', '')}\n"
+        f"镜头类型：{frame.get('shot_type', '')}\n"
+        f"情绪：{frame.get('emotion', '')}\n"
+        f"时长：{frame.get('duration', '')}\n"
+        f"统一画幅：{output_aspect_desc}\n"
+        f"目标视频模型：{video_model_label}\n"
+        f"素材引用规则：{ref_hint}\n"
+        f"当前提示词：{req.current_prompt or '无'}\n"
+        f"用户要求：{req.user_message or '请优化提示词可执行性'}\n\n"
+        "硬性要求："
+        "1) 必须写明人物动作、镜头运动、光影、声音；"
+        "2) 至少一句台词（「」）、人声状态、环境音、特效音；"
+        "3) 禁止背景音乐/配乐/BGM；"
+        "4) 只输出最终提示词。"
+    )
+    text = await chat(
+        mc["api_key"],
+        system,
+        user,
+        max_tokens=1400,
+        provider=mc["provider"],
+        model_name=mc["model_name"],
+        bypass_cache=True,
+    )
+    suggested_prompt = str(text or "").strip().strip("`")
+    return {"suggested_prompt": suggested_prompt}
+
+
+class TemplateAssistantRequest(BaseModel):
+    project_id: str
+    api_key: str
+    template_name: str = ""
+    current_content: str = ""
+    user_message: str = ""
+
+
+@app.post("/api/storyboard/template-assistant")
+async def storyboard_template_assistant(req: TemplateAssistantRequest):
+    mc = _get_model_config(req.project_id, req.api_key)
+    settings = get_settings(req.project_id) or {}
+    sb = settings.get("storyboard_settings") if isinstance(settings.get("storyboard_settings"), dict) else {}
+    style = settings.get("style") if isinstance(settings.get("style"), dict) else {}
+    output_aspect = normalize_output_aspect(sb.get("output_aspect"))
+    output_aspect_desc = get_output_aspect_desc(output_aspect)
+    style_base = str(style.get("base") or "").strip()
+    style_video = str(style.get("video") or "").strip()
+
+    system = (
+        "你是漫剧分镜提示词模板设计师。"
+        "你的输出将直接保存为模板文件，必须可执行、可复用、结构清晰。"
+        "只输出模板正文，不要解释，不要Markdown代码块。"
+    )
+    user = (
+        f"模板名称：{req.template_name or '自定义模板'}\n"
+        f"项目统一画幅：{output_aspect_desc}\n"
+        f"项目风格基线：{style_base or '未设置'}\n"
+        f"视频风格偏好：{style_video or '未设置'}\n"
+        f"当前模板内容：{req.current_content or '无'}\n"
+        f"用户目标：{req.user_message or '请生成一份可直接用于分镜提示词产出的模板规则'}\n\n"
+        "输出要求：\n"
+        "1) 明确提示词结构顺序（镜头语言、角色动作、场景、光影、声音、禁忌项）；\n"
+        "2) 明确角色外貌引用规则（由参考图承担，文本不重复描述外貌）；\n"
+        "3) 明确声音规则（必须台词、人声状态、环境音、特效音；禁止BGM）；\n"
+        "4) 明确时长、画幅、镜头运动等硬约束写法；\n"
+        "5) 给出 1 段“输出格式示例”。\n"
+        "请只返回模板文本。"
+    )
+
+    text = await chat(
+        mc["api_key"],
+        system,
+        user,
+        max_tokens=2200,
+        provider=mc["provider"],
+        model_name=mc["model_name"],
+        bypass_cache=True,
+    )
+    suggested_template = str(text or "").strip().strip("`")
+    return {"suggested_template": suggested_template}

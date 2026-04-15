@@ -50,7 +50,23 @@ def _get_output_aspect(project_id: str) -> str:
 
 def _get_image_size(project_id: str) -> tuple[int, int, str]:
     aspect = _get_output_aspect(project_id)
-    width, height = get_output_aspect_image_size(aspect)
+    settings = get_settings(project_id) or {}
+    global_settings = settings.get("global_settings") if isinstance(settings.get("global_settings"), dict) else {}
+    default_params = global_settings.get("default_params") if isinstance(global_settings.get("default_params"), dict) else {}
+    image_quality = str(default_params.get("image_quality") or "").strip().lower()
+
+    if image_quality not in {"2k", "4k"}:
+        image_quality = "2k"
+
+    # 2K 与 4K 仅作为工作流档位，按统一画幅映射到实际尺寸
+    if aspect == "9:16":
+        width, height = (1152, 2048) if image_quality == "2k" else (2304, 4096)
+    else:
+        width, height = (2048, 1152) if image_quality == "2k" else (4096, 2304)
+
+    # 兜底：若未来扩展失败，回退到适配器默认尺寸
+    if width <= 0 or height <= 0:
+        width, height = get_output_aspect_image_size(aspect)
     return width, height, aspect
 
 

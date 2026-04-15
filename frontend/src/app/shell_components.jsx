@@ -35,30 +35,121 @@ function Sidebar({
   onNavigateStep,
   projects,
   currentProject,
+  projectData,
   setCurrentProject,
   onNewProject,
   onUploadScript,
+  onOpenApiSettings,
+  onOpenStory,
+  outputAspectOptions = [],
+  onProjectConfigChanged = null,
   stageStatus = {},
   workflowStatus = {},
 }) {
-  const allStatus = PIPELINE_IDS.map(id => workflowStatus[id] || stageStatus[id] || 'pending');
-  const doneCount = allStatus.filter(s => s === 'completed').length;
-  const runningCount = allStatus.filter(s => s === 'running').length;
-  const failedCount = allStatus.filter(s => s === 'failed').length;
+  const [baselineOpen, setBaselineOpen] = useState(false);
+  const [baselineAspect, setBaselineAspect] = useState('16:9');
+  const [baselineImageQuality, setBaselineImageQuality] = useState('2k');
+  const [baselineVideoQuality, setBaselineVideoQuality] = useState('1080p');
+  const [baselineStyle, setBaselineStyle] = useState('');
+  const [baselineSaving, setBaselineSaving] = useState(false);
+
+  useEffect(() => {
+    const gs = projectData?.global_settings || {};
+    const dp = gs?.default_params || {};
+    const sb = projectData?.storyboard_settings || {};
+    const rawAspect = String(sb?.output_aspect || dp?.aspect_ratio || '16:9').trim();
+    const rawImageQuality = String(dp?.image_quality || '').trim().toLowerCase();
+    const rawVideoQuality = String(
+      dp?.video_quality
+      || (String(sb?.video_resolution || '').trim().toLowerCase())
+      || '1080p'
+    ).trim().toLowerCase();
+
+    setBaselineAspect(rawAspect === '9:16' ? '9:16' : '16:9');
+    setBaselineImageQuality(rawImageQuality === '4k' ? '4k' : '2k');
+    setBaselineVideoQuality(rawVideoQuality === '720p' ? '720p' : '1080p');
+    setBaselineStyle(String(projectData?.style?.base || '').trim());
+  }, [currentProject?.id, projectData?.global_settings, projectData?.storyboard_settings, projectData?.style?.base]);
+
+  async function saveBaseline() {
+    if (!currentProject?.id) return;
+    setBaselineSaving(true);
+    try {
+      const pid = currentProject.id;
+      const model = projectData?.video_model || projectData?.storyboard?.video_model || 'seedance2.0';
+
+      const vmRes = await fetch(`${API}/api/video-model-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: pid,
+          video_model: model,
+          output_aspect: baselineAspect,
+          output_resolution: baselineVideoQuality.toUpperCase(),
+        }),
+      });
+      const vmData = await vmRes.json().catch(() => ({}));
+      if (!vmRes.ok) throw new Error(vmData.detail || '画幅/视频质量保存失败');
+
+      const outputQuality = baselineImageQuality === '4k' ? 'high' : 'medium';
+      const gsRes = await fetch(`${API}/api/settings/${pid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          global_settings: {
+            default_params: {
+              aspect_ratio: baselineAspect,
+              image_quality: baselineImageQuality,
+              video_quality: baselineVideoQuality,
+              output_quality: outputQuality,
+            },
+          },
+        }),
+      });
+      const gsData = await gsRes.json().catch(() => ({}));
+      if (!gsRes.ok) throw new Error(gsData.detail || '图片质量保存失败');
+
+      const styleRes = await fetch(`${API}/api/style/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: pid,
+          layer: 'base',
+          rule: baselineStyle,
+        }),
+      });
+      const styleData = await styleRes.json().catch(() => ({}));
+      if (!styleRes.ok) throw new Error(styleData.detail || '风格基线保存失败');
+
+      const ps = projectData?.project_settings || {};
+      const psRes = await fetch(`${API}/api/project-settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: pid,
+          world_setting: baselineStyle,
+          visual_style: ps?.visual_style || '',
+          sound_style: ps?.sound_style || '',
+          character_setting: ps?.character_setting || '',
+        }),
+      });
+      const psData = await psRes.json().catch(() => ({}));
+      if (!psRes.ok) throw new Error(psData.detail || '项目基线写入失败');
+
+      onProjectConfigChanged && onProjectConfigChanged();
+    } catch (err) {
+      console.error('保存项目基线失败:', err);
+      alert(`保存失败：${err.message || err}`);
+    } finally {
+      setBaselineSaving(false);
+    }
+  }
 
   return (
     <div className="sidebar">
       <div className="sidebar-logo">
         <h1>漫剧<br/>AI工作室</h1>
         <span>Manga AI Studio</span>
-      </div>
-      <div className="sidebar-workflow-progress">
-        <WorkflowProgress
-          steps={WORKFLOW_STEPS}
-          currentStep={activeWorkflowStep}
-          status={workflowStatus}
-          onStepClick={onNavigateStep}
-        />
       </div>
       <div className="sidebar-project">
         <select
@@ -76,6 +167,59 @@ function Sidebar({
         </select>
         <button className="btn-new-project" onClick={onNewProject}>＋ 新建项目</button>
         <button className="btn-upload-script" onClick={onUploadScript}>📄 上传剧本</button>
+        <button className="btn-upload-script" onClick={onOpenStory}>✍️ 剧本创作</button>
+        <button className="btn-upload-script" onClick={onOpenApiSettings}>⚙️ 模型配置</button>
+        {!!currentProject?.id && (
+          <div style={{marginTop:'8px', borderTop:'1px dashed var(--color-border-sidebar-input)', paddingTop:'8px'}}>
+            <button
+              className="btn-upload-script"
+              onClick={() => setBaselineOpen(v => !v)}
+              style={{marginTop: 0}}
+            >
+              {baselineOpen ? '▾' : '▸'} 项目基线设置
+            </button>
+            {baselineOpen && (
+              <div style={{marginTop:'8px', display:'grid', gap:'6px'}}>
+                <div style={{fontSize:'11px', color:'var(--color-text-sidebar-muted)'}}>画幅</div>
+                <select value={baselineAspect} onChange={e => setBaselineAspect(e.target.value)}>
+                  {(outputAspectOptions.length ? outputAspectOptions : [{ value: '16:9', label: '16:9 横屏' }, { value: '9:16', label: '9:16 竖屏' }]).map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label || opt.value}</option>
+                  ))}
+                </select>
+                <div style={{fontSize:'11px', color:'var(--color-text-sidebar-muted)'}}>图片质量</div>
+                <select value={baselineImageQuality} onChange={e => setBaselineImageQuality(e.target.value)}>
+                  <option value="2k">2K</option>
+                  <option value="4k">4K（失败自动降级2K）</option>
+                </select>
+                <div style={{fontSize:'11px', color:'var(--color-text-sidebar-muted)'}}>视频质量</div>
+                <select value={baselineVideoQuality} onChange={e => setBaselineVideoQuality(e.target.value)}>
+                  <option value="720p">720P</option>
+                  <option value="1080p">1080P</option>
+                </select>
+                <div style={{fontSize:'11px', color:'var(--color-text-sidebar-muted)'}}>风格基线（剧本/提取/生图共用）</div>
+                <textarea
+                  rows={3}
+                  value={baselineStyle}
+                  onChange={e => setBaselineStyle(e.target.value)}
+                  placeholder="如：写实国风、暖色电影光、低饱和冷灰背景"
+                  style={{
+                    width:'100%',
+                    borderRadius:'6px',
+                    border:'1px solid var(--color-border-sidebar-input)',
+                    background:'var(--color-bg-sidebar-input)',
+                    color:'var(--color-text-sidebar-input)',
+                    padding:'6px 8px',
+                    fontSize:'12px',
+                    resize:'vertical',
+                  }}
+                />
+                <button className="btn-new-project" onClick={saveBaseline} disabled={baselineSaving}>
+                  {baselineSaving ? '保存中...' : '💾 保存项目基线'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
       <nav className="sidebar-nav">
         <div className="sidebar-nav-title">Pipeline</div>
@@ -101,19 +245,12 @@ function Sidebar({
           );
         })}
       </nav>
-      <div className="sidebar-summary">
-        <h4>项目概览</h4>
-        <div className="sidebar-summary-row"><span>当前项目</span><b>{currentProject?.name || '未选择'}</b></div>
-        <div className="sidebar-summary-row"><span>已完成</span><b>{doneCount}/{PIPELINE_IDS.length}</b></div>
-        <div className="sidebar-summary-row"><span>进行中</span><b>{runningCount}</b></div>
-        <div className="sidebar-summary-row"><span>异常阶段</span><b>{failedCount}</b></div>
-      </div>
     </div>
   );
 }
 
 
-function MobileProjectBar({ projects, currentProject, setCurrentProject, onNewProject, onUploadScript }) {
+function MobileProjectBar({ projects, currentProject, setCurrentProject, onNewProject, onUploadScript, onOpenStory }) {
   return (
     <div className="mobile-project">
       <select
@@ -130,6 +267,7 @@ function MobileProjectBar({ projects, currentProject, setCurrentProject, onNewPr
       </select>
       <div className="mobile-project-actions">
         <button className="btn btn-ghost btn-sm" onClick={onUploadScript}>上传剧本</button>
+        <button className="btn btn-ghost btn-sm" onClick={onOpenStory}>剧本创作</button>
         <button className="btn btn-primary btn-sm" onClick={onNewProject}>新建项目</button>
       </div>
     </div>

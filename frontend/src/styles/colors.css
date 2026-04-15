@@ -1,0 +1,178 @@
+/* 颜色系统 - 漫剧AI工作室设计token */
+/* 基于现有视觉风格建立的语义化颜色变量 */
+
+:root {
+  /* ===== 基础颜色 ===== */
+  /* 保留现有变量以保证向后兼容 */
+  --color-ink: #0a0a0f;
+  --color-paper: #f5f0e8;
+  --color-paper2: #ede8dc;
+  --color-red: #c0392b;
+  --color-red2: #e74c3c;
+  --color-orange: #d38b21;
+  --color-green: #2f8f5b;
+  --color-gold: #d4a017;
+  --color-muted: #8a8070;
+  --color-border: #c8bfa8;
+
+  /* ===== RGB颜色值（用于透明度） ===== */
+  --color-ink-rgb: 10, 10, 15;
+  --color-paper-rgb: 245, 240, 232;
+  --color-red2-rgb: 231, 76, 60;
+  --color-gold-rgb: 212, 160, 23;
+  --color-workflow-dark-rgb: 20, 29, 44; /* 工作流进度指示器深色 */
+
+  /* ===== 语义化颜色系统 ===== */
+
+  /* 主色调 - 基于金色 */
+  --color-primary: var(--color-gold);
+  --color-primary-hover: #e6b422; /* 稍亮的金色 */
+  --color-primary-active: #bf9014; /* 稍暗的金色 */
+
+  /* 次要色调 - 基于绿色 */
+  --color-secondary: var(--color-green);
+  --color-secondary-hover: #3aa56e;
+  --color-secondary-active: #277a4c;
+
+  /* 成功状态 */
+  --color-success: var(--color-green);
+  --color-success-light: #d4f1e1;
+  --color-success-dark: #1f6e45;
+
+  /* 警告状态 */
+  --color-warning: var(--color-orange);
+  --color-warning-light: #fae9cd;
+  --color-warning-dark: #b87a1d;
+
+  /* 错误状态 */
+  --color-error: var(--color-red);
+  --color-error-light: #f8d7da;
+  --color-error-dark: #a93226;
+  --color-error-hover: var(--color-red2);
+
+  /* 信息状态 */
+  --color-info: var(--color-gold);
+  --color-info-light: #fdf3d9;
+  --color-info-dark: #b88d15;
+
+  /* 中性色 */
+  --color-neutral-50: #faf9f7; /* 最浅 */
+  --color-neutral-100: #f5f0e8; /* paper */
+  --color-neutral-200: #ede8dc; /* paper2 */
+  --color-neutral-300: #e0d9c9;
+  --color-neutral-400: #c8bfa8; /* border */
+  --color-neutral-500: #a89f88;
+  --color-neutral-600: #8a8070; /* muted */
+  --color-neutral-700: #6d6455;
+  --color-neutral-800: #504a3e;
+  --color-neutral-900: #0a0a0f; /* ink */
+
+  /* ===== 功能颜色 ===== */
+
+  /* 文本颜色 */
+  --color-text-primary: var(--color-ink);
+  --color-text-secondary: var(--color-muted);
+  --color-text-disabled: #a89f88;
+  --color-text-inverse: #ffffff;
+
+  /* 背景颜色 */
+  --color-bg-primary: var(--color-paper);
+  --color-bg-secondary: var(--color-paper2);
+  --color-bg-sidebar: linear-gradient(180deg, #11131c 0%, #0d0f16 55%, #090b11 100%);
+  --color-bg-overlay: rgba(10, 10, 15, 0.7);
+  --color-bg-topbar: rgba(245, 240, 232, 0.92); /* 顶部栏半透明背景 */
+
+  /* 侧边栏深色主题颜色 */
+  --color-bg-sidebar-accent: #2a3045;
+  --color-bg-sidebar-element: #171724;
+  --color-border-sidebar: #2a2a3a;
+  --color-text-sidebar-primary: #ffffff;
+  --color-text-sidebar-secondary: #888;
+  --color-text-sidebar-muted: #7f8394;
+  --color-bg-sidebar-input: #1e1e2e;
+  --color-border-sidebar-input: #3a3a4a;
+  --color-text-sidebar-input: #ccc;
+
+  /* 边框颜色 */
+  --color-border-primary: var(--color-border);
+  --color-border-secondary: #a89f88;
+  --color-border-divider: rgba(200, 191, 168, 0.3);
+
+  /* 交互状态 */
+  --color-focus-ring: rgba(212, 160, 23, 0.4);
+  --color-shadow-light: rgba(10, 10, 15, 0.1);
+  --color-shadow-medium: rgba(10, 10, 15, 0.2);
+  --color-shadow-heavy: rgba(0, 0, 0, 0.3);
+
+  /* 半透明颜色（用于交互状态） */
+  --color-transparent-ink-5: rgba(var(--color-ink-rgb), 0.05);
+  --color-transparent-ink-9: rgba(var(--color-ink-rgb), 0.09);
+  --color-transparent-ink-12: rgba(var(--color-ink-rgb), 0.12);
+  --color-transparent-ink-18: rgba(var(--color-ink-rgb), 0.18);
+  --color-transparent-ink-35: rgba(var(--color-ink-rgb), 0.35);
+  --color-transparent-error-9: rgba(var(--color-red2-rgb), 0.09);
+  --color-transparent-error-20: rgba(var(--color-red2-rgb), 0.2);
+  --color-transparent-warning-9: rgba(var(--color-gold-rgb), 0.09);
+  --color-transparent-warning-18: rgba(var(--color-gold-rgb), 0.18);
+  --color-transparent-workflow-5: rgba(var(--color-workflow-dark-rgb), 0.05);
+  --color-transparent-workflow-9: rgba(var(--color-workflow-dark-rgb), 0.09);
+  --color-transparent-workflow-12: rgba(var(--color-workflow-dark-rgb), 0.12);
+  --color-transparent-workflow-18: rgba(var(--color-workflow-dark-rgb), 0.18);
+  --color-transparent-workflow-35: rgba(var(--color-workflow-dark-rgb), 0.35);
+}
+
+/* ===== 暗色主题变量 (未来扩展) ===== */
+/* 暂未启用，为未来主题切换预留 */
+[data-theme="dark"] {
+  /* 暗色主题颜色变量将在此定义 */
+}
+
+/* ===== 颜色使用示例类 ===== */
+/* 这些类可以直接在HTML中使用，便于快速应用颜色 */
+
+/* 背景颜色类 */
+.bg-primary { background-color: var(--color-primary); }
+.bg-secondary { background-color: var(--color-secondary); }
+.bg-success { background-color: var(--color-success); }
+.bg-warning { background-color: var(--color-warning); }
+.bg-error { background-color: var(--color-error); }
+.bg-info { background-color: var(--color-info); }
+
+/* 文本颜色类 */
+.text-primary { color: var(--color-text-primary); }
+.text-secondary { color: var(--color-text-secondary); }
+.text-success { color: var(--color-success); }
+.text-warning { color: var(--color-warning); }
+.text-error { color: var(--color-error); }
+.text-info { color: var(--color-info); }
+.text-inverse { color: var(--color-text-inverse); }
+
+/* 边框颜色类 */
+.border-primary { border-color: var(--color-border-primary); }
+.border-secondary { border-color: var(--color-border-secondary); }
+.border-success { border-color: var(--color-success); }
+.border-warning { border-color: var(--color-warning); }
+.border-error { border-color: var(--color-error); }
+.border-info { border-color: var(--color-info); }
+
+/* ===== 实用颜色混合 ===== */
+/* 为特定用途预定义的组合 */
+
+
+/* Toast通知颜色 */
+.toast-success {
+  border-left-color: var(--color-success);
+  background-color: var(--color-success-light);
+}
+.toast-warning {
+  border-left-color: var(--color-warning);
+  background-color: var(--color-warning-light);
+}
+.toast-error {
+  border-left-color: var(--color-error);
+  background-color: var(--color-error-light);
+}
+.toast-info {
+  border-left-color: var(--color-info);
+  background-color: var(--color-info-light);
+}

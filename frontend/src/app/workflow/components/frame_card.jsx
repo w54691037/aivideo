@@ -1,6 +1,7 @@
 function FrameCard({
   projectId = '',
   frame,
+  apiKey = '',
   images,
   assets,
   imageLocks,
@@ -11,16 +12,24 @@ function FrameCard({
   outputAspect = '16:9',
   frameVideo = null,
   onGenerateVideo = null,
+  onDeleteVideo = null,
   generatingVideo = false,
   videoGenEnabled = false,
   onUploadReference = null,
   onLockAssetReference = null,
+  onUpdateFrame = null,
   referenceUploadState = {}
 }) {
   const [copied, setCopied] = useState(false);
   const [wanPreparing, setWanPreparing] = useState(false);
   const [selectorTarget, setSelectorTarget] = useState(null);
   const [selectorSubmitting, setSelectorSubmitting] = useState(false);
+  const [promptDraft, setPromptDraft] = useState('');
+  const [durationDraft, setDurationDraft] = useState('');
+  const [savingFrame, setSavingFrame] = useState(false);
+  const [aiAsk, setAiAsk] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiSuggestedPrompt, setAiSuggestedPrompt] = useState('');
 
   const isWan = videoModel === 'wan2.2';
   const isSeedance = !isWan;
@@ -28,11 +37,26 @@ function FrameCard({
   const basePrompt = typeof frame.video_prompt === 'string'
     ? frame.video_prompt
     : (frame.video_prompt?.full_prompt || JSON.stringify(frame.video_prompt || ''));
-  const normalizedBasePrompt = String(basePrompt || '')
+  const normalizedOriginalPrompt = String(basePrompt || '')
     .replace(/@[\w.\-_\u4e00-\u9fa5]+/g, '')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
-  const promptWithAspect = appendAspectConstraint(normalizedBasePrompt, outputAspect);
+  const currentDuration = String(frame?.duration || '').trim();
+  const recommendedDuration = String(frame?.recommended_duration || currentDuration || '').trim();
+  const normalizedPromptDraft = String(promptDraft || '')
+    .replace(/@[\w.\-_\u4e00-\u9fa5]+/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  const promptWithAspect = appendAspectConstraint(normalizedPromptDraft, outputAspect);
+  const hasPendingChanges = (
+    normalizedPromptDraft !== normalizedOriginalPrompt
+    || String(durationDraft || '').trim() !== currentDuration
+  );
+
+  useEffect(() => {
+    setPromptDraft(normalizedOriginalPrompt);
+    setDurationDraft(currentDuration || recommendedDuration || '');
+  }, [frame?.id, normalizedOriginalPrompt, currentDuration, recommendedDuration]);
 
   const charIds = frame.characters_involved || [];
   const chars = (assets?.characters || []).filter(c => charIds.includes(c.id));
@@ -125,6 +149,60 @@ function FrameCard({
   }
   const outputText = isWan ? JSON.stringify(wanPayload, null, 2) : seedancePrompt;
   const canUseForVideo = isSeedance ? missingCharLocks.length === 0 : !!wanPrimaryRef;
+  async function persistFrameEdits() {
+    if (!onUpdateFrame || !hasPendingChanges) return true;
+    const finalDuration = String(durationDraft || '').trim() || recommendedDuration || currentDuration;
+    if (!normalizedPromptDraft) {
+      toast('提示词不能为空', 'error');
+      return false;
+    }
+    if (!finalDuration) {
+      toast('请填写镜头时长', 'error');
+      return false;
+    }
+    setSavingFrame(true);
+    try {
+      await Promise.resolve(onUpdateFrame(frame.id, {
+        video_prompt: normalizedPromptDraft,
+        duration: finalDuration,
+      }));
+      return true;
+    } catch (e) {
+      toast(`保存失败：${e.message || e}`, 'error');
+      return false;
+    } finally {
+      setSavingFrame(false);
+    }
+  }
+
+  async function askPromptAssistant() {
+    if (!apiKey) return toast('请先填写 API Key', 'error');
+    if (!projectId) return toast('缺少项目ID', 'error');
+    setAiLoading(true);
+    try {
+      const res = await fetch(`${API}/api/storyboard/prompt-assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: projectId,
+          api_key: apiKey,
+          frame_id: frame.id,
+          current_prompt: normalizedPromptDraft,
+          user_message: aiAsk,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'AI 建议失败');
+      const suggestion = String(data.suggested_prompt || '').trim();
+      if (!suggestion) throw new Error('AI 未返回有效提示词');
+      setAiSuggestedPrompt(suggestion);
+      toast('已生成分镜提示词建议', 'success');
+    } catch (e) {
+      toast(`AI 建议失败：${e.message || e}`, 'error');
+    }
+    setAiLoading(false);
+  }
+
   async function copy() {
     if (wanPreparing) return;
     if (isSeedance && !canUseForVideo) {
@@ -326,12 +404,84 @@ function FrameCard({
             {isWan ? 'Wan 请求体' : '视频提示词'}
             {isSeedance && atRefs && <span style={{color:'var(--gold)',marginLeft:'6px',fontSize:'10px'}}>含 @ 引用</span>}
           </div>
+          <div style={{display:'flex', gap:'8px', alignItems:'center', marginBottom:'8px', flexWrap:'wrap'}}>
+            <span style={{fontSize:'11px', color:'var(--muted)'}}>镜头时长</span>
+            <input
+              value={durationDraft}
+              onChange={e => setDurationDraft(e.target.value)}
+              placeholder="如：5-8秒"
+              style={{width:'100px'}}
+            />
+            {recommendedDuration && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => setDurationDraft(recommendedDuration)}
+                type="button"
+              >
+                还原系统建议（{recommendedDuration}）
+              </button>
+            )}
+          </div>
           <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'6px'}}>
             统一画幅：{aspectMeta.label}（{aspectMeta.resolution}）
           </div>
           {isWan && (
             <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'6px'}}>
               Wan 首帧参考：{wanPrimaryRef ? wanPrimaryRef.label : '未设置（请锁定角色主参考或场景图）'}
+            </div>
+          )}
+          {!isWan && (
+            <textarea
+              value={promptDraft}
+              onChange={e => setPromptDraft(e.target.value)}
+              rows={6}
+              style={{
+                width:'100%',
+                border:'1px solid var(--border)',
+                borderRadius:'8px',
+                padding:'10px 12px',
+                fontSize:'12px',
+                lineHeight:'1.7',
+                resize:'vertical',
+                background:'white',
+                marginBottom:'8px',
+              }}
+              placeholder="可直接编辑视频提示词"
+            />
+          )}
+          {!isWan && (
+            <div style={{marginBottom:'8px'}}>
+              <textarea
+                value={aiAsk}
+                onChange={e => setAiAsk(e.target.value)}
+                rows={2}
+                placeholder="告诉 AI 你要优化的方向，例如：增强镜头运动、把情绪压抑感更强"
+                style={{width:'100%', resize:'vertical', fontSize:'12px', lineHeight:'1.6'}}
+              />
+              <div style={{display:'flex', gap:'8px', marginTop:'6px', flexWrap:'wrap'}}>
+                <button className="btn btn-ghost btn-sm" onClick={askPromptAssistant} disabled={aiLoading}>
+                  {aiLoading ? '⏳ 生成中...' : '🤖 AI生成提示词'}
+                </button>
+                {aiSuggestedPrompt && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setPromptDraft(aiSuggestedPrompt);
+                      toast('已自动填充到提示词输入框', 'success');
+                    }}
+                  >
+                    ⤵️ 采用并填充
+                  </button>
+                )}
+              </div>
+              {aiSuggestedPrompt && (
+                <textarea
+                  value={aiSuggestedPrompt}
+                  readOnly
+                  rows={4}
+                  style={{width:'100%', resize:'vertical', fontSize:'12px', lineHeight:'1.6', marginTop:'6px', background:'var(--paper2)'}}
+                />
+              )}
             </div>
           )}
           <div
@@ -348,23 +498,35 @@ function FrameCard({
 
           <div className="frame-actions">
             <button
+              className="btn btn-ghost btn-sm"
+              disabled={!hasPendingChanges || savingFrame}
+              onClick={persistFrameEdits}
+              type="button"
+            >
+              {savingFrame ? '⏳ 保存中...' : '💾 保存本卡修改'}
+            </button>
+            <button
               className="btn btn-primary btn-sm"
-              disabled={!canUseForVideo || wanPreparing}
+              disabled={!canUseForVideo || wanPreparing || savingFrame}
               onClick={copy}
             >
               {isWan && wanPreparing ? '⏳ 处理中...' : `📋 ${isWan ? '复制 Wan 请求体' : '复制用于生视频'}`}
             </button>
             <button
               className="btn btn-ghost btn-sm"
-              disabled={isLoading}
+              disabled={isLoading || savingFrame}
               onClick={() => onRegen(frame.id)}
             >
               {isLoading ? '⏳ 生成中...' : '🔄 重新生成'}
             </button>
             <button
               className="btn btn-ghost btn-sm"
-              disabled={!canUseForVideo || generatingVideo || !videoGenEnabled}
-              onClick={() => onGenerateVideo && onGenerateVideo(frame.id)}
+              disabled={!canUseForVideo || generatingVideo || !videoGenEnabled || savingFrame}
+              onClick={async () => {
+                const ok = await persistFrameEdits();
+                if (!ok) return;
+                onGenerateVideo && onGenerateVideo(frame.id);
+              }}
               title={videoGenEnabled ? '直接调用视频API生成并自动回填预览' : '请先在API配置中心填写视频API Key与提交接口'}
             >
               {generatingVideo ? '⏳ 生视频中...' : '🎥 生成视频'}
@@ -440,6 +602,15 @@ function FrameCard({
                 >
                   ⬇️ 下载本镜头视频
                 </a>
+                {frameVideo?.id && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => onDeleteVideo && onDeleteVideo(frameVideo.id)}
+                    type="button"
+                  >
+                    🗑️ 删除
+                  </button>
+                )}
                 {/* 修复问题5：若只有 source_url（云端），额外提示链接可能有时效 */}
                 {!frameVideo?.local_url && frameVideo?.source_url && (
                   <span style={{fontSize:'11px', color:'var(--muted)', alignSelf:'center'}}>

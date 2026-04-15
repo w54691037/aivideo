@@ -2,7 +2,8 @@ const PAGE_TITLES = {
   'global-settings': '全局设定',
   'text-import': '文本导入',
   story: '故事剧本',
-  assets: '场景角色道具',
+  assets: '生图工作台',
+  'asset-target': '目标创作页',
   'asset-library': '资产库',
   storyboard: '分镜脚本',
   video: '分镜视频',
@@ -35,6 +36,7 @@ function AppShell({ controller, toast }) {
     setSeedanceModelId,
     wanModelId,
     setWanModelId,
+    outputAspectOptions,
     providersConfig,
     showNewProject,
     setShowNewProject,
@@ -42,6 +44,9 @@ function AppShell({ controller, toast }) {
     setShowUploadScript,
     showApiSettings,
     setShowApiSettings,
+    assetStudioTarget,
+    openAssetStudioTarget,
+    closeAssetStudioTarget,
     syncRuntimeApiFromGlobalSettings,
     handleProjectCreated,
     handleWorkflowStepNavigation,
@@ -66,45 +71,32 @@ function AppShell({ controller, toast }) {
         onNavigateStep={handleWorkflowStepNavigation}
         projects={projects}
         currentProject={currentProjectMeta}
+        projectData={mergedProject}
         stageStatus={stageStatus}
         workflowStatus={workflowStatus}
+        outputAspectOptions={outputAspectOptions}
+        onProjectConfigChanged={refreshProject}
         setCurrentProject={onSelectProject}
         onNewProject={() => setShowNewProject(true)}
         onUploadScript={() => setShowUploadScript(true)}
+        onOpenApiSettings={() => setShowApiSettings(true)}
+        onOpenStory={() => setPage('story')}
       />
       <div className="main">
-        <div className="topbar">
-          <div className="topbar-left">
-            <div className="topbar-title">{PAGE_TITLES[page]}</div>
-            {currentProjectMeta && (
-              <div className="topbar-subtitle">
-                项目：{currentProjectMeta.name} · {currentProjectMeta.id}
-              </div>
-            )}
-          </div>
-          {currentProjectMeta && (
-            <div className="topbar-workflow">
-              <WorkflowProgress
-                steps={WORKFLOW_STEPS}
-                currentStep={activeWorkflowStep}
-                status={workflowStatus}
-                onStepClick={handleWorkflowStepNavigation}
-              />
-            </div>
-          )}
-          <div className="topbar-actions">
-            <button className="btn btn-ghost btn-sm" onClick={() => setShowApiSettings(true)}>
-              <span>模型配置</span> ⚙️
-            </button>
-          </div>
-        </div>
         <MobileProjectBar
           projects={projects}
           currentProject={currentProjectMeta}
           setCurrentProject={onSelectProject}
           onNewProject={() => setShowNewProject(true)}
           onUploadScript={() => setShowUploadScript(true)}
+          onOpenStory={() => setPage('story')}
         />
+        {currentProjectMeta && (
+          <div className="workspace-page-title">
+            <div className="workspace-page-title-main">{PAGE_TITLES[page]}</div>
+            <div className="workspace-page-title-sub">项目：{currentProjectMeta.name}</div>
+          </div>
+        )}
         <div className="workspace-shell">
           <div className="workspace-main">
             <div className="content">
@@ -124,6 +116,9 @@ function AppShell({ controller, toast }) {
                   refreshProject,
                   setPage,
                   setShowApiSettings,
+                  assetStudioTarget,
+                  openAssetStudioTarget,
+                  closeAssetStudioTarget,
                   syncRuntimeApiFromGlobalSettings,
                   apiKey,
                   imgApiKey,

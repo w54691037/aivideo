@@ -1,0 +1,306 @@
+/* 字体系统 - 漫剧AI工作室设计token */
+/* 基于项目字体：Noto Serif SC（标题）、Noto Sans SC（正文）、JetBrains Mono（代码） */
+
+:root {
+  /* ===== 字体家族定义 ===== */
+  --font-family-heading: 'Noto Serif SC', serif;
+  --font-family-body: 'Noto Sans SC', sans-serif;
+  --font-family-mono: 'JetBrains Mono', monospace;
+  --font-family-ui: 'Noto Sans SC', sans-serif; /* 界面元素字体 */
+
+  /* ===== 字体比例系统（基于1.25比例 - 主要比例） ===== */
+  /* 基础字体大小 */
+  --font-size-base: 16px;
+
+  /* 字体大小层级 */
+  --font-size-3xs:  calc(var(--font-size-base) * 0.5625); /* 9px */
+  --font-size-2xs:  calc(var(--font-size-base) * 0.6875); /* 11px */
+  --font-size-xs:   calc(var(--font-size-base) * 0.75);   /* 12px */
+  --font-size-sm:   calc(var(--font-size-base) * 0.875);  /* 14px */
+  --font-size-base: var(--font-size-base);                /* 16px */
+  --font-size-lg:   calc(var(--font-size-base) * 1.125);  /* 18px */
+  --font-size-xl:   calc(var(--font-size-base) * 1.25);   /* 20px */
+  --font-size-2xl:  calc(var(--font-size-base) * 1.5);    /* 24px */
+  --font-size-3xl:  calc(var(--font-size-base) * 1.875);  /* 30px */
+  --font-size-4xl:  calc(var(--font-size-base) * 2.25);   /* 36px */
+  --font-size-5xl:  calc(var(--font-size-base) * 2.5);    /* 40px */
+  --font-size-6xl:  calc(var(--font-size-base) * 3);      /* 48px */
+
+  /* ===== 语义化字体大小 ===== */
+  /* 标题层级 */
+  --font-size-h1: var(--font-size-5xl);     /* 40px */
+  --font-size-h2: var(--font-size-4xl);     /* 36px */
+  --font-size-h3: var(--font-size-3xl);     /* 30px */
+  --font-size-h4: var(--font-size-2xl);     /* 24px */
+  --font-size-h5: var(--font-size-xl);      /* 20px */
+  --font-size-h6: var(--font-size-lg);      /* 18px */
+
+  /* 正文层级 */
+  --font-size-body-large: var(--font-size-lg);    /* 18px */
+  --font-size-body: var(--font-size-base);        /* 16px */
+  --font-size-body-small: var(--font-size-sm);    /* 14px */
+  --font-size-caption: var(--font-size-xs);       /* 12px */
+
+  /* 特殊用途 */
+  --font-size-button: var(--font-size-base);      /* 16px */
+  --font-size-input: var(--font-size-base);       /* 16px */
+  --font-size-label: var(--font-size-sm);         /* 14px */
+  --font-size-help: var(--font-size-sm);          /* 14px */
+
+  /* ===== 行高系统 ===== */
+  /* 基础行高（1.5倍行距） */
+  --line-height-base: 1.5;
+
+  /* 行高层级 */
+  --line-height-tight: 1.2;      /* 标题、紧凑文本 */
+  --line-height-normal: 1.5;     /* 正文文本 */
+  --line-height-relaxed: 1.75;   /* 长文本、正文 */
+  --line-height-loose: 2;        /* 诗歌、引文 */
+
+  /* 语义化行高 */
+  --line-height-heading: var(--line-height-tight);
+  --line-height-body: var(--line-height-relaxed);
+  --line-height-ui: var(--line-height-normal);
+  --line-height-code: var(--line-height-tight);
+
+  /* ===== 字重系统 ===== */
+  /* Noto Serif SC 可用字重：400, 600, 700, 900 */
+  /* Noto Sans SC 可用字重：300, 400, 500 */
+  /* JetBrains Mono 可用字重：400, 600 */
+
+  --font-weight-light: 300;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --font-weight-black: 900;
+
+  /* 语义化字重 */
+  --font-weight-heading: var(--font-weight-bold);
+  --font-weight-subheading: var(--font-weight-semibold);
+  --font-weight-body: var(--font-weight-normal);
+  --font-weight-body-strong: var(--font-weight-medium);
+  --font-weight-button: var(--font-weight-medium);
+  --font-weight-label: var(--font-weight-medium);
+
+  /* ===== 字母间距 ===== */
+  --letter-spacing-tight: -0.025em;
+  --letter-spacing-normal: normal;
+  --letter-spacing-wide: 0.025em;
+  --letter-spacing-wider: 0.05em;
+
+  /* ===== 文本颜色变量（与colors.css集成） ===== */
+  /* 这些变量引用colors.css中的颜色，确保颜色一致性 */
+  --text-color-primary: var(--color-text-primary);
+  --text-color-secondary: var(--color-text-secondary);
+  --text-color-disabled: var(--color-text-disabled);
+  --text-color-inverse: var(--color-text-inverse);
+  --text-color-success: var(--color-success);
+  --text-color-warning: var(--color-warning);
+  --text-color-error: var(--color-error);
+  --text-color-info: var(--color-info);
+}
+
+/* ===== 字体实用类 ===== */
+/* 这些类可以直接在HTML中使用，便于快速应用字体样式 */
+
+/* 字体家族类 */
+.font-heading { font-family: var(--font-family-heading); }
+.font-body { font-family: var(--font-family-body); }
+.font-mono { font-family: var(--font-family-mono); }
+.font-ui { font-family: var(--font-family-ui); }
+
+/* 字体大小类 */
+.text-xs { font-size: var(--font-size-xs); }
+.text-sm { font-size: var(--font-size-sm); }
+.text-base { font-size: var(--font-size-base); }
+.text-lg { font-size: var(--font-size-lg); }
+.text-xl { font-size: var(--font-size-xl); }
+.text-2xl { font-size: var(--font-size-2xl); }
+.text-3xl { font-size: var(--font-size-3xl); }
+.text-4xl { font-size: var(--font-size-4xl); }
+.text-5xl { font-size: var(--font-size-5xl); }
+.text-6xl { font-size: var(--font-size-6xl); }
+
+/* 标题类 */
+.h1 {
+  font-size: var(--font-size-h1);
+  font-family: var(--font-family-heading);
+  font-weight: var(--font-weight-heading);
+  line-height: var(--line-height-heading);
+  letter-spacing: var(--letter-spacing-tight);
+}
+
+.h2 {
+  font-size: var(--font-size-h2);
+  font-family: var(--font-family-heading);
+  font-weight: var(--font-weight-heading);
+  line-height: var(--line-height-heading);
+  letter-spacing: var(--letter-spacing-tight);
+}
+
+.h3 {
+  font-size: var(--font-size-h3);
+  font-family: var(--font-family-heading);
+  font-weight: var(--font-weight-heading);
+  line-height: var(--line-height-heading);
+  letter-spacing: var(--letter-spacing-tight);
+}
+
+.h4 {
+  font-size: var(--font-size-h4);
+  font-family: var(--font-family-heading);
+  font-weight: var(--font-weight-heading);
+  line-height: var(--line-height-heading);
+  letter-spacing: var(--letter-spacing-normal);
+}
+
+.h5 {
+  font-size: var(--font-size-h5);
+  font-family: var(--font-family-heading);
+  font-weight: var(--font-weight-subheading);
+  line-height: var(--line-height-heading);
+  letter-spacing: var(--letter-spacing-normal);
+}
+
+.h6 {
+  font-size: var(--font-size-h6);
+  font-family: var(--font-family-heading);
+  font-weight: var(--font-weight-subheading);
+  line-height: var(--line-height-heading);
+  letter-spacing: var(--letter-spacing-normal);
+}
+
+/* 正文文本类 */
+.body-large {
+  font-size: var(--font-size-body-large);
+  font-family: var(--font-family-body);
+  font-weight: var(--font-weight-body);
+  line-height: var(--line-height-body);
+}
+
+.body {
+  font-size: var(--font-size-body);
+  font-family: var(--font-family-body);
+  font-weight: var(--font-weight-body);
+  line-height: var(--line-height-body);
+}
+
+.body-small {
+  font-size: var(--font-size-body-small);
+  font-family: var(--font-family-body);
+  font-weight: var(--font-weight-body);
+  line-height: var(--line-height-body);
+}
+
+.caption {
+  font-size: var(--font-size-caption);
+  font-family: var(--font-family-body);
+  font-weight: var(--font-weight-body);
+  line-height: var(--line-height-normal);
+  color: var(--text-color-secondary);
+}
+
+/* 特殊用途类 */
+.button-text {
+  font-size: var(--font-size-button);
+  font-family: var(--font-family-ui);
+  font-weight: var(--font-weight-button);
+  line-height: var(--line-height-ui);
+  letter-spacing: var(--letter-spacing-wide);
+}
+
+.input-text {
+  font-size: var(--font-size-input);
+  font-family: var(--font-family-ui);
+  font-weight: var(--font-weight-body);
+  line-height: var(--line-height-normal);
+}
+
+.label-text {
+  font-size: var(--font-size-label);
+  font-family: var(--font-family-ui);
+  font-weight: var(--font-weight-label);
+  line-height: var(--line-height-normal);
+  letter-spacing: var(--letter-spacing-wide);
+}
+
+.help-text {
+  font-size: var(--font-size-help);
+  font-family: var(--font-family-body);
+  font-weight: var(--font-weight-body);
+  line-height: var(--line-height-normal);
+  color: var(--text-color-secondary);
+}
+
+/* 代码文本类 */
+.code {
+  font-size: var(--font-size-sm);
+  font-family: var(--font-family-mono);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--line-height-code);
+  background-color: var(--color-neutral-100);
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: 4px;
+}
+
+.code-block {
+  font-size: var(--font-size-sm);
+  font-family: var(--font-family-mono);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--line-height-code);
+  background-color: var(--color-neutral-100);
+  padding: var(--spacing-3) var(--spacing-4);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+/* 行高类 */
+.leading-tight { line-height: var(--line-height-tight); }
+.leading-normal { line-height: var(--line-height-normal); }
+.leading-relaxed { line-height: var(--line-height-relaxed); }
+.leading-loose { line-height: var(--line-height-loose); }
+
+/* 字重类 */
+.font-light { font-weight: var(--font-weight-light); }
+.font-normal { font-weight: var(--font-weight-normal); }
+.font-medium { font-weight: var(--font-weight-medium); }
+.font-semibold { font-weight: var(--font-weight-semibold); }
+.font-bold { font-weight: var(--font-weight-bold); }
+.font-black { font-weight: var(--font-weight-black); }
+
+/* 文本颜色类（与colors.css保持一致） */
+.text-primary { color: var(--text-color-primary); }
+.text-secondary { color: var(--text-color-secondary); }
+.text-disabled { color: var(--text-color-disabled); }
+.text-inverse { color: var(--text-color-inverse); }
+.text-success { color: var(--text-color-success); }
+.text-warning { color: var(--text-color-warning); }
+.text-error { color: var(--text-color-error); }
+.text-info { color: var(--text-color-info); }
+
+/* ===== 响应式字体调整 ===== */
+/* 为移动端设备优化字体大小 */
+@media (max-width: 768px) {
+  :root {
+    --font-size-base: 14px; /* 移动端基础字体稍小 */
+
+    /* 调整标题大小 */
+    --font-size-h1: var(--font-size-3xl);     /* 30px */
+    --font-size-h2: var(--font-size-2xl);     /* 24px */
+    --font-size-h3: var(--font-size-xl);      /* 20px */
+    --font-size-h4: var(--font-size-lg);      /* 18px */
+    --font-size-h5: var(--font-size-base);    /* 14px */
+    --font-size-h6: var(--font-size-sm);      /* 12px */
+  }
+}
+
+/* ===== 字体使用示例说明 ===== */
+/*
+使用指南：
+1. 优先使用语义化类（如 .h1, .body, .caption）而非直接设置字体属性
+2. 对于特殊场景，使用基础实用类组合（如 .font-heading .text-2xl .font-bold）
+3. 响应式设计使用媒体查询中的变量覆盖
+4. 确保文本颜色对比度符合WCAG 2.1 AA标准
+5. 中文字体需要适当的行高和字间距以保证可读性
+*/

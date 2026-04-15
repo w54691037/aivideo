@@ -44,6 +44,7 @@ from modules.image_generation import (
     resolve_image_provider,
     generate_image_bytes,
 )
+from modules.resource_library_manager import sync_resource_library
 
 # ════════════════════════════════════════════════════
 # 图片管理
@@ -200,6 +201,7 @@ async def upload_image(
         }
         _append_approved_asset(assets, item_id, approved_item)
         save_assets(project_id, assets)
+        sync_resource_library(project_id, assets=assets)
     await _publish_asset_library_stage(project_id, assets)
     return {"path": path, "url": url, "filename": filename}
 
@@ -247,6 +249,7 @@ async def lock_reference_image(req: LockReferenceImageRequest):
             assets = _load_assets_library(req.project_id, persist=False)
             if _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id):
                 save_assets(req.project_id, assets)
+                sync_resource_library(req.project_id, assets=assets)
         cat_locks.pop(req.item_id, None)
         save_settings(req.project_id, settings)
         return {"ok": True, "image_locks": locks}
@@ -264,6 +267,7 @@ async def lock_reference_image(req: LockReferenceImageRequest):
             _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id)
         _add_asset_usage(assets, asset_id, frame_ref, preferred_entity_id=req.item_id)
         save_assets(req.project_id, assets)
+        sync_resource_library(req.project_id, assets=assets)
         lock_value = asset_id
     elif group_id:
         assets = _load_assets_library(req.project_id, persist=False)
@@ -275,6 +279,7 @@ async def lock_reference_image(req: LockReferenceImageRequest):
         if prev_lock_value and prev_lock_value not in {"main", "front", "side", "back"} and not prev_lock_value.startswith("group_"):
             if _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id):
                 save_assets(req.project_id, assets)
+                sync_resource_library(req.project_id, assets=assets)
         lock_value = group_id
     else:
         imgs = list_project_images(req.project_id)
@@ -287,6 +292,7 @@ async def lock_reference_image(req: LockReferenceImageRequest):
             assets = _load_assets_library(req.project_id, persist=False)
             if _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id):
                 save_assets(req.project_id, assets)
+                sync_resource_library(req.project_id, assets=assets)
         lock_value = slot
 
     cat_locks[req.item_id] = lock_value
@@ -332,6 +338,43 @@ def _save_img_and_meta(project_id: str, category: str, item_id: str,
     }
     save_settings(project_id, settings)
     return rel_url
+
+
+async def _generate_with_auto_fallback(
+    prompt: str,
+    img_api_key: str,
+    width: int,
+    height: int,
+    provider: str,
+    endpoint: str,
+):
+    actual_w, actual_h = int(width), int(height)
+    fallback_used = False
+    try:
+        img_bytes = await generate_image_bytes(
+            prompt,
+            img_api_key,
+            width=actual_w,
+            height=actual_h,
+            provider=provider,
+            endpoint=endpoint,
+        )
+    except Exception:
+        if max(actual_w, actual_h) >= 3000:
+            actual_w = max(768, actual_w // 2)
+            actual_h = max(768, actual_h // 2)
+            img_bytes = await generate_image_bytes(
+                prompt,
+                img_api_key,
+                width=actual_w,
+                height=actual_h,
+                provider=provider,
+                endpoint=endpoint,
+            )
+            fallback_used = True
+        else:
+            raise
+    return img_bytes, actual_w, actual_h, fallback_used
 
 
 class GenCharViewRequest(BaseModel):
@@ -380,13 +423,13 @@ async def generate_char_view(req: GenCharViewRequest):
         prompt = f"{style}, {prompt}"
 
     img_provider, img_endpoint = resolve_image_provider(req.project_id, settings)
-    img_bytes = await generate_image_bytes(
+    img_bytes, actual_w, actual_h, fallback_used = await _generate_with_auto_fallback(
         prompt,
         req.img_api_key,
-        width=img_w,
-        height=img_h,
-        provider=img_provider,
-        endpoint=img_endpoint,
+        img_w,
+        img_h,
+        img_provider,
+        img_endpoint,
     )
     char_name = char.get("name", req.character_id).replace("/", "_").replace(" ", "_")
     display_filename = f"{req.character_id}_{char_name}_{VIEW_LABEL[req.view]}.png"
@@ -394,7 +437,8 @@ async def generate_char_view(req: GenCharViewRequest):
                               req.view, display_filename, img_bytes)
     return {"ok": True, "character_id": req.character_id, "view": req.view,
             "url": url, "filename": display_filename,
-            "output_aspect": output_aspect, "width": img_w, "height": img_h}
+            "output_aspect": output_aspect, "width": actual_w, "height": actual_h,
+            "fallback_used": fallback_used}
 
 
 class GenCharAllViewsRequest(BaseModel):
@@ -451,13 +495,13 @@ async def generate_char_sheet(req: GenCharSheetRequest):
         prompt = f"{style}, {prompt}"
 
     img_provider, img_endpoint = resolve_image_provider(req.project_id, settings)
-    img_bytes = await generate_image_bytes(
+    img_bytes, actual_w, actual_h, fallback_used = await _generate_with_auto_fallback(
         prompt,
         req.img_api_key,
-        width=img_w,
-        height=img_h,
-        provider=img_provider,
-        endpoint=img_endpoint,
+        img_w,
+        img_h,
+        img_provider,
+        img_endpoint,
     )
     char_name = char.get("name", req.character_id).replace("/", "_").replace(" ", "_")
     display_filename = f"{req.character_id}_{char_name}_设定页.png"
@@ -465,7 +509,7 @@ async def generate_char_sheet(req: GenCharSheetRequest):
                              "main", display_filename, img_bytes)
     return {"ok": True, "character_id": req.character_id, "url": url,
             "filename": display_filename, "output_aspect": output_aspect,
-            "width": img_w, "height": img_h}
+            "width": actual_w, "height": actual_h, "fallback_used": fallback_used}
 
 
 class GenSceneImgRequest(BaseModel):
@@ -505,17 +549,18 @@ async def generate_scene_img(req: GenSceneImgRequest):
         prompt = f"{style}, {prompt}"
 
     img_provider, img_endpoint = resolve_image_provider(req.project_id, settings)
-    img_bytes = await generate_image_bytes(
+    img_bytes, actual_w, actual_h, fallback_used = await _generate_with_auto_fallback(
         prompt,
         req.img_api_key,
-        width=img_w,
-        height=img_h,
-        provider=img_provider,
-        endpoint=img_endpoint,
+        img_w,
+        img_h,
+        img_provider,
+        img_endpoint,
     )
     scene_name = scene.get("name", req.scene_id).replace("/", "_").replace(" ", "_")
     display_filename = f"{req.scene_id}_{scene_name}_场景.png"
     url = _save_img_and_meta(req.project_id, "scenes", req.scene_id,
                               "main", display_filename, img_bytes)
     return {"ok": True, "scene_id": req.scene_id, "url": url, "filename": display_filename,
-            "output_aspect": output_aspect, "width": img_w, "height": img_h}
+            "output_aspect": output_aspect, "width": actual_w, "height": actual_h,
+            "fallback_used": fallback_used}

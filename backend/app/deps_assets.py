@@ -30,7 +30,7 @@ from app.helpers.assets_ops import (
 )
 from app.helpers.project_ops import _get_image_size, _get_model_config, _publish_asset_library_stage
 from app.helpers.settings_ops import _now_iso
-from modules.extractor import extract_assets
+from modules.extractor import extract_assets, extract_increment_assets
 from modules.file_manager import (
     get_assets,
     get_settings,
@@ -38,6 +38,7 @@ from modules.file_manager import (
     save_assets,
     save_settings,
 )
+from modules.ai_client import chat
 from modules.folder_manager import sync_asset_folders
 from modules.prompt_gen import generate_image_prompts, regenerate_single_prompt
 from modules.style_manager import DEFAULT_STYLE, get_image_style

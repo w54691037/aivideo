@@ -7,6 +7,8 @@ const DEFAULT_GLOBAL_SETTINGS_UI = {
   default_params: {
     aspect_ratio: '16:9',
     output_quality: 'high',
+    image_quality: '2k',
+    video_quality: '1080p',
   },
   api_keys: {
     deepseek: '',
@@ -71,6 +73,10 @@ function GlobalSettingsPage({ project, toast, onUpdated, runtimeApi = {}, onSync
     if (!validAspect) merged.default_params.aspect_ratio = '16:9';
     const validQuality = ['high', 'medium', 'low'].includes(String(merged?.default_params?.output_quality || '').toLowerCase());
     if (!validQuality) merged.default_params.output_quality = 'high';
+    const validImageQuality = ['2k', '4k'].includes(String(merged?.default_params?.image_quality || '').toLowerCase());
+    if (!validImageQuality) merged.default_params.image_quality = '2k';
+    const validVideoQuality = ['720p', '1080p'].includes(String(merged?.default_params?.video_quality || '').toLowerCase());
+    if (!validVideoQuality) merged.default_params.video_quality = '1080p';
     Object.keys(merged.api_keys || {}).forEach(k => {
       merged.api_keys[k] = String(merged.api_keys[k] || '');
     });
@@ -99,6 +105,12 @@ function GlobalSettingsPage({ project, toast, onUpdated, runtimeApi = {}, onSync
     }
     if (!['high', 'medium', 'low'].includes(String(defaultParams.output_quality || '').toLowerCase())) {
       errors.push('输出质量仅支持 high / medium / low');
+    }
+    if (!['2k', '4k'].includes(String(defaultParams.image_quality || '').toLowerCase())) {
+      errors.push('图片质量仅支持 2k / 4k');
+    }
+    if (!['720p', '1080p'].includes(String(defaultParams.video_quality || '').toLowerCase())) {
+      errors.push('视频质量仅支持 720p / 1080p');
     }
     return errors;
   }
@@ -231,17 +243,9 @@ function GlobalSettingsPage({ project, toast, onUpdated, runtimeApi = {}, onSync
                 ))}
               </select>
             </div>
-            <div>
-              <div className="vp-label">输出质量</div>
-              <select value={settings.default_params.output_quality || 'high'} onChange={e => update('default_params.output_quality', e.target.value)}>
-                <option value="high">high</option>
-                <option value="medium">medium</option>
-                <option value="low">low</option>
-              </select>
-            </div>
           </div>
           <div className="global-settings-meta" style={{marginTop:'10px'}}>
-            单镜头时长由文字模型拆分剧本时按内容自动切分；人脸与肤色一致性通过视频提示词约束，不在此页单独配置。
+            图片质量与视频质量已迁移到左侧「项目基线设置」，这里仅保留画幅参数。
           </div>
         </div>
       </div>
