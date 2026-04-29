@@ -1,0 +1,212 @@
+/* ══════════════════════════════════════════════
+   animations.css — 漫剧AI工作室 动画系统
+   步骤 5：页面进入动画 & 内容加载动效
+   ══════════════════════════════════════════════ */
+
+/* ===== 1. 核心关键帧 ===== */
+
+/* 内容从下方淡入（页面主内容区切换） */
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 卡片缩放淡入（分镜帧、图片卡片等） */
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* Toast 从右侧弹入（弹簧缓动） */
+@keyframes toastSpringIn {
+  0%   { transform: translateX(110%); opacity: 0; }
+  55%  { transform: translateX(-6px);  opacity: 1; }
+  75%  { transform: translateX(3px);   opacity: 1; }
+  90%  { transform: translateX(-1px);  opacity: 1; }
+  100% { transform: translateX(0);     opacity: 1; }
+}
+
+/* Toast 向右退出 */
+@keyframes toastSpringOut {
+  0%   { transform: translateX(0);    opacity: 1; }
+  30%  { transform: translateX(-4px); opacity: 1; }
+  100% { transform: translateX(110%); opacity: 0; }
+}
+
+/* 骨架屏流光（增强版，色彩更柔和） */
+@keyframes skeletonWave {
+  0%   { background-position: 200% center; }
+  100% { background-position: -200% center; }
+}
+
+/* 页面标题从上方滑入 */
+@keyframes titleDropIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 侧边栏项目错开淡入 */
+@keyframes navItemFadeIn {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* 脉冲光晕（进度/加载指示） */
+@keyframes pulseGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(212,160,23,0.25); }
+  50%       { box-shadow: 0 0 0 6px rgba(212,160,23,0); }
+}
+
+
+/* ===== 2. 页面主内容区：切换动画 ===== */
+
+/* .workspace-main 内的直接子内容区块进入时触发 */
+.workspace-main {
+  /* 为子元素动画提供稳定层叠上下文 */
+  isolation: isolate;
+}
+
+/* 页面标题动效 */
+.workspace-page-title {
+  animation: titleDropIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 主内容区整体 fadeSlideUp */
+.workspace-content,
+.workspace-tab-content,
+.tab-content,
+.page-content,
+[class*="workspace-"][class*="-content"] {
+  animation: fadeSlideUp 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+
+/* ===== 3. 分镜帧卡片：scaleIn + stagger ===== */
+
+/* 帧卡片容器：给每张卡片错开延迟 */
+.frame-card {
+  animation: scaleIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* 默认无延迟；JSX 可通过 style={{ animationDelay: '...ms' }} 控制 */
+}
+
+/* 通过 :nth-child 自动错开（最多支持 12 帧，超出统一 0.5s） */
+.storyboard-grid .frame-card:nth-child(1)  { animation-delay: 0ms; }
+.storyboard-grid .frame-card:nth-child(2)  { animation-delay: 40ms; }
+.storyboard-grid .frame-card:nth-child(3)  { animation-delay: 80ms; }
+.storyboard-grid .frame-card:nth-child(4)  { animation-delay: 120ms; }
+.storyboard-grid .frame-card:nth-child(5)  { animation-delay: 160ms; }
+.storyboard-grid .frame-card:nth-child(6)  { animation-delay: 200ms; }
+.storyboard-grid .frame-card:nth-child(7)  { animation-delay: 240ms; }
+.storyboard-grid .frame-card:nth-child(8)  { animation-delay: 280ms; }
+.storyboard-grid .frame-card:nth-child(9)  { animation-delay: 320ms; }
+.storyboard-grid .frame-card:nth-child(10) { animation-delay: 360ms; }
+.storyboard-grid .frame-card:nth-child(11) { animation-delay: 400ms; }
+.storyboard-grid .frame-card:nth-child(12) { animation-delay: 440ms; }
+.storyboard-grid .frame-card:nth-child(n+13) { animation-delay: 480ms; }
+
+
+/* ===== 4. Toast：弹簧滑入替换原有线性动画 ===== */
+
+.toast {
+  animation: toastSpringIn 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.toast-exit {
+  animation: toastSpringOut 280ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+  /* 覆盖 app.css 中 transform/opacity 内联过渡，改由 animation 控制 */
+  transition: none !important;
+}
+
+
+/* ===== 5. 骨架屏：升级流光效果 ===== */
+
+/* 覆盖已有 .skeleton / .loading-skeleton 的 shimmer */
+.skeleton,
+.loading-skeleton,
+.skeleton-line,
+.skeleton-text,
+.skeleton-circle {
+  background: linear-gradient(
+    90deg,
+    var(--color-neutral-200, #ede8df) 25%,
+    var(--color-neutral-100, #f5f0e8) 50%,
+    var(--color-neutral-200, #ede8df) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonWave 1.6s ease-in-out infinite;
+}
+
+
+/* ===== 6. 加载中状态：脉冲光晕 ===== */
+
+/* 带 .is-loading 标记的按钮/卡片显示脉冲光晕 */
+.btn.loading,
+.btn[disabled][class*="primary"] {
+  animation: pulseGlow 1.8s ease-in-out infinite;
+}
+
+
+/* ===== 7. 无障碍：减少动画 ===== */
+@media (prefers-reduced-motion: reduce) {
+  /* 关闭所有入场动画 */
+  .workspace-page-title,
+  .workspace-content,
+  .workspace-tab-content,
+  .tab-content,
+  .page-content,
+  [class*="workspace-"][class*="-content"],
+  .frame-card {
+    animation: none !important;
+  }
+
+  /* Toast 退出改为淡出 */
+  .toast {
+    animation: none !important;
+    transition: opacity 200ms ease !important;
+  }
+  .toast-exit {
+    animation: none !important;
+    opacity: 0 !important;
+    transition: opacity 200ms ease !important;
+  }
+
+  /* 骨架屏静态显示 */
+  .skeleton,
+  .loading-skeleton,
+  .skeleton-line,
+  .skeleton-text,
+  .skeleton-circle {
+    animation: none !important;
+    background: var(--color-neutral-200, #ede8df);
+  }
+
+  /* 按钮光晕关闭 */
+  .btn.loading,
+  .btn[disabled][class*="primary"] {
+    animation: none !important;
+  }
+}

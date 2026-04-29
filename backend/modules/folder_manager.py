@@ -4,8 +4,7 @@
 """
 import os
 from pathlib import Path
-
-PROJECTS_DIR = Path("../projects")
+from modules.file_manager import PROJECTS_DIR, get_storyboard
 
 def get_images_dir(project_id: str) -> Path:
     return PROJECTS_DIR / project_id / "images"
@@ -141,6 +140,252 @@ def sync_asset_folders(project_id: str, assets: dict, previous_assets: dict = No
                         )
 
     return str(images_dir.resolve())
+
+
+VIDEO_SUFFIXES = {'.mp4', '.webm', '.mov', '.mkv', '.avi'}
+
+def get_videos_dir(project_id: str) -> Path:
+    return PROJECTS_DIR / project_id / "videos"
+
+def _build_video_frame_meta(project_id: str) -> dict[str, dict]:
+    storyboard = get_storyboard(project_id) or {}
+    rows = storyboard.get("frames") or []
+    if not rows and isinstance(storyboard.get("chapters"), list):
+        rows = [
+            frame
+            for chapter in storyboard.get("chapters") or []
+            if isinstance(chapter, dict)
+            for frame in (chapter.get("frames") or [])
+        ]
+    meta = {}
+    for frame in rows:
+        if not isinstance(frame, dict):
+            continue
+        frame_id = str(frame.get("id") or "").strip()
+        if not frame_id:
+            continue
+        meta[frame_id] = {
+            "chapter": str(frame.get("chapter") or "").strip(),
+            "sequence": int(frame.get("sequence") or 0),
+        }
+    return meta
+
+def _resolve_video_filename(record: dict) -> str:
+    filename = str(record.get("filename") or "").strip()
+    if filename:
+        return filename
+    local_url = str(record.get("local_url") or "").strip()
+    if local_url:
+        return Path(local_url).name
+    return ""
+
+def _resolve_video_chapter(record: dict, frame_meta_by_id: dict[str, dict]) -> str:
+    frame_id = str(record.get("frame_id") or "").strip()
+    frame_meta = frame_meta_by_id.get(frame_id) or {}
+    chapter = str(frame_meta.get("chapter") or "").strip()
+    if chapter:
+        return chapter
+
+    chapter = str(record.get("chapter") or "").strip()
+    if chapter:
+        return chapter
+
+    title = str(record.get("title") or "").strip()
+    if "_" in title:
+        _, tail = title.split("_", 1)
+        if tail.strip():
+            return tail.strip()
+    return title or "未分章"
+
+def _resolve_video_sequence(record: dict, frame_meta_by_id: dict[str, dict]) -> int:
+    seq = int(record.get("frame_sequence") or 0)
+    if seq > 0:
+        return seq
+
+    frame_id = str(record.get("frame_id") or "").strip()
+    frame_meta = frame_meta_by_id.get(frame_id) or {}
+    seq = int(frame_meta.get("sequence") or 0)
+    if seq > 0:
+        return seq
+
+    title = str(record.get("title") or "").strip()
+    if "_" in title:
+        head = title.split("_", 1)[0].strip()
+        if head.isdigit():
+            return int(head)
+    return 0
+
+def _local_url_to_path(project_id: str, local_url: str) -> Path | None:
+    raw = str(local_url or "").strip()
+    prefix = f"/images/{project_id}/"
+    if not raw.startswith(prefix):
+        return None
+    try:
+        rel = raw[len("/images/"):]
+        candidate = (PROJECTS_DIR / rel).resolve()
+        if not str(candidate).startswith(str(PROJECTS_DIR.resolve())):
+            return None
+        return candidate
+    except Exception:
+        return None
+
+def _path_to_local_url(path: Path) -> str:
+    rel = path.resolve().relative_to(PROJECTS_DIR.resolve())
+    return f"/images/{rel.as_posix()}"
+
+def _find_existing_video_file(project_id: str, filename: str, chapter_folder: str, current_local_url: str = "") -> Path | None:
+    if not filename:
+        return None
+
+    videos_dir = get_videos_dir(project_id)
+    desired = videos_dir / chapter_folder / filename
+    candidates = [
+        _local_url_to_path(project_id, current_local_url),
+        desired,
+        videos_dir / filename,
+    ]
+
+    seen = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.exists() and candidate.is_file():
+            return candidate
+
+    for candidate in videos_dir.rglob(filename):
+        if candidate.is_file():
+            return candidate
+    return None
+
+def sync_video_folders(project_id: str, video_records: list):
+    """
+    同步视频文件夹结构：
+    - 按章节名在 projects/{id}/videos/ 下创建子目录
+    - 将本地视频移动到对应章节目录，并回写 local_url/downloaded
+    - 写入 _说明.txt 说明本章节包含的分镜
+    """
+    videos_dir = get_videos_dir(project_id)
+    videos_dir.mkdir(parents=True, exist_ok=True)
+    frame_meta_by_id = _build_video_frame_meta(project_id)
+    changed = False
+
+    chapter_map: dict[str, dict] = {}
+    for rec in video_records or []:
+        if not isinstance(rec, dict):
+            continue
+
+        chapter_label = _resolve_video_chapter(rec, frame_meta_by_id)
+        chapter_folder = sanitize(chapter_label or "未分章") or "未分章"
+        frame_sequence = _resolve_video_sequence(rec, frame_meta_by_id)
+        filename = _resolve_video_filename(rec)
+
+        if str(rec.get("chapter") or "").strip() != chapter_label:
+            rec["chapter"] = chapter_label
+            changed = True
+        if str(rec.get("chapter_folder") or "").strip() != chapter_folder:
+            rec["chapter_folder"] = chapter_folder
+            changed = True
+        if filename and str(rec.get("filename") or "").strip() != filename:
+            rec["filename"] = filename
+            changed = True
+        if frame_sequence > 0 and int(rec.get("frame_sequence") or 0) != frame_sequence:
+            rec["frame_sequence"] = frame_sequence
+            changed = True
+
+        existing_path = _find_existing_video_file(
+            project_id,
+            filename,
+            chapter_folder,
+            current_local_url=str(rec.get("local_url") or ""),
+        )
+        desired_dir = videos_dir / chapter_folder
+        desired_dir.mkdir(parents=True, exist_ok=True)
+
+        if existing_path and filename:
+            desired_path = desired_dir / filename
+            if existing_path != desired_path and not desired_path.exists():
+                try:
+                    existing_path.rename(desired_path)
+                    existing_path = desired_path
+                    changed = True
+                except OSError:
+                    pass
+
+            local_url = _path_to_local_url(existing_path)
+            if str(rec.get("local_url") or "").strip() != local_url:
+                rec["local_url"] = local_url
+                changed = True
+            if not rec.get("downloaded"):
+                rec["downloaded"] = True
+                changed = True
+        else:
+            if rec.get("local_url"):
+                rec["local_url"] = ""
+                changed = True
+            if rec.get("downloaded"):
+                rec["downloaded"] = False
+                changed = True
+
+        chapter_bucket = chapter_map.setdefault(chapter_folder, {
+            "chapter": chapter_label,
+            "records": [],
+        })
+        chapter_bucket["records"].append(rec)
+
+    active_dirs = set()
+    folder_summaries = []
+
+    for chapter_folder, payload in chapter_map.items():
+        chapter_label = str(payload.get("chapter") or chapter_folder)
+        records = payload.get("records") or []
+        ch_dir = videos_dir / chapter_folder
+        ch_dir.mkdir(exist_ok=True)
+        active_dirs.add(chapter_folder)
+
+        # 写章节说明
+        readme = ch_dir / "_说明.txt"
+        lines = [
+            f"章节：{chapter_label}",
+            f"视频数：{len(records)}",
+            "",
+            "包含分镜帧：",
+        ]
+        for r in records:
+            frame_id = r.get("frame_id", "")
+            title = r.get("title", "")
+            filename = r.get("filename", "") or "未落盘"
+            status = r.get("status", "")
+            frame_sequence = int(r.get("frame_sequence") or 0)
+            seq_hint = f"#{frame_sequence}" if frame_sequence > 0 else frame_id
+            lines.append(f"  [{seq_hint}] {title}  ({filename})  状态:{status}")
+        readme.write_text("\n".join(lines), encoding="utf-8")
+
+        folder_summaries.append({
+            "folder": chapter_folder,
+            "chapter": chapter_label,
+            "count": len(records),
+        })
+
+    for child in videos_dir.iterdir():
+        if not child.is_dir() or child.name in active_dirs:
+            continue
+        readme = child / "_说明.txt"
+        if readme.exists():
+            readme.unlink()
+        try:
+            next(child.iterdir())
+        except StopIteration:
+            child.rmdir()
+
+    return {
+        "path": str(videos_dir.resolve()),
+        "updated": changed,
+        "folders": folder_summaries,
+    }
 
 
 def get_folder_structure(project_id: str) -> dict:

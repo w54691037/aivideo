@@ -62,15 +62,34 @@ PROVIDERS = {
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "models": ["doubao-pro-32k", "doubao-pro-128k", "doubao-lite-32k"],
         "default_model": "doubao-pro-32k",
-        "max_tokens_limit": 4096,
+        "max_tokens_limit": 8192,
         "key_placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+    },
+    "custom": {
+        "label": "OpenAI 兼容协议中转",
+        "base_url": "",
+        "models": [],
+        "default_model": "",
+        "max_tokens_limit": 16000,
+        "key_placeholder": "输入中转服务的 API Key",
     },
 }
 
 TIMEOUT = httpx.Timeout(120.0, connect=30.0)
+LONG_TIMEOUT = httpx.Timeout(300.0, connect=30.0)
 CHAT_CACHE_MAX = 512
 _chat_cache: "OrderedDict[str, str]" = OrderedDict()
 _chat_cache_lock = asyncio.Lock()
+
+
+def _normalize_base_url(url: str | None) -> str | None:
+    """确保自定义 base_url 以 /v1 结尾，OpenAI SDK 才能正确拼接路径。"""
+    if not url:
+        return url
+    url = url.rstrip("/")
+    if not url.endswith("/v1"):
+        url = url + "/v1"
+    return url
 
 
 def _detect_provider(api_key: str) -> str:
@@ -93,11 +112,13 @@ async def chat(
     provider: str = None,
     model_name: str = None,
     bypass_cache: bool = False,
+    base_url: str = None,
+    timeout: httpx.Timeout = None,
 ) -> str:
     """
     带语义缓存的 chat 包装层。
     - 默认开启缓存。
-    - 对于“重新生成/重试希望得到不同结果”的场景，可传 bypass_cache=True。
+    - 对于"重新生成/重试希望得到不同结果"的场景，可传 bypass_cache=True。
     """
     if bypass_cache:
         return await _chat_uncached(
@@ -107,6 +128,8 @@ async def chat(
             max_tokens=max_tokens,
             provider=provider,
             model_name=model_name,
+            base_url=base_url,
+            timeout=timeout,
         )
 
     api_key_hash = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
@@ -114,6 +137,7 @@ async def chat(
         str(provider or ""),
         str(model_name or ""),
         str(max_tokens),
+        str(base_url or ""),
         api_key_hash,
         system or "",
         user or "",
@@ -133,6 +157,8 @@ async def chat(
         max_tokens=max_tokens,
         provider=provider,
         model_name=model_name,
+        base_url=base_url,
+        timeout=timeout,
     )
 
     async with _chat_cache_lock:
@@ -151,6 +177,8 @@ async def _chat_uncached(
     max_tokens: int = 8000,
     provider: str = None,
     model_name: str = None,
+    base_url: str = None,
+    timeout: httpx.Timeout = None,
 ) -> str:
     if not provider:
         provider = _detect_provider(api_key)
@@ -161,19 +189,27 @@ async def _chat_uncached(
 
     max_tokens = min(max_tokens, cfg.get("max_tokens_limit", 8192))
 
+    effective_base_url = _normalize_base_url(base_url) if base_url else cfg["base_url"]
+    _timeout = timeout or TIMEOUT
+
     if provider == "anthropic":
-        client = anthropic.Anthropic(api_key=api_key, timeout=120.0)
-        message = client.messages.create(
+        kwargs = dict(api_key=api_key, timeout=_timeout.read)
+        if base_url:
+            kwargs["base_url"] = base_url.rstrip("/")
+        client = anthropic.AsyncAnthropic(**kwargs)
+        # 部分中转服务要求 system 为数组格式
+        system_param = [{"type": "text", "text": system}] if system else []
+        message = await client.messages.create(
             model=model_name,
             max_tokens=max_tokens,
-            system=system,
+            system=system_param,
             messages=[{"role": "user", "content": user}],
         )
         return message.content[0].text.strip()
 
-    elif provider == "gemini":
+    elif provider == "gemini" and not base_url:
         client = AsyncOpenAI(
-            api_key=api_key, base_url=cfg["base_url"], timeout=TIMEOUT
+            api_key=api_key, base_url=effective_base_url, timeout=_timeout
         )
         response = await client.chat.completions.create(
             model=model_name,
@@ -186,11 +222,11 @@ async def _chat_uncached(
         return response.choices[0].message.content.strip()
 
     else:
-        http_client = httpx.AsyncClient(timeout=TIMEOUT, trust_env=False)
+        http_client = httpx.AsyncClient(timeout=_timeout, trust_env=False)
         client = AsyncOpenAI(
             api_key=api_key,
-            base_url=cfg["base_url"],
-            timeout=TIMEOUT,
+            base_url=effective_base_url,
+            timeout=_timeout,
             http_client=http_client,
         )
         last_err = None
@@ -222,6 +258,7 @@ async def chat_stream(
     max_tokens: int = 8000,
     provider: str = None,
     model_name: str = None,
+    base_url: str = None,
 ) -> AsyncGenerator[str, None]:
     """
     流式生成，逐 token yield 文本片段。
@@ -238,21 +275,26 @@ async def chat_stream(
 
     max_tokens = min(max_tokens, cfg.get("max_tokens_limit", 8192))
 
+    effective_base_url = _normalize_base_url(base_url) if base_url else cfg["base_url"]
+
     if provider == "anthropic":
-        # Anthropic 原生流式
-        client = anthropic.AsyncAnthropic(api_key=api_key, timeout=120.0)
+        kwargs = dict(api_key=api_key, timeout=120.0)
+        if base_url:
+            kwargs["base_url"] = base_url.rstrip("/")
+        client = anthropic.AsyncAnthropic(**kwargs)
+        system_param = [{"type": "text", "text": system}] if system else []
         async with client.messages.stream(
             model=model_name,
             max_tokens=max_tokens,
-            system=system,
+            system=system_param,
             messages=[{"role": "user", "content": user}],
         ) as stream:
             async for text in stream.text_stream:
                 yield text
 
-    elif provider == "gemini":
+    elif provider == "gemini" and not base_url:
         client = AsyncOpenAI(
-            api_key=api_key, base_url=cfg["base_url"], timeout=TIMEOUT
+            api_key=api_key, base_url=effective_base_url, timeout=TIMEOUT
         )
         stream = await client.chat.completions.create(
             model=model_name,
@@ -272,7 +314,7 @@ async def chat_stream(
         http_client = httpx.AsyncClient(timeout=TIMEOUT, trust_env=False)
         client = AsyncOpenAI(
             api_key=api_key,
-            base_url=cfg["base_url"],
+            base_url=effective_base_url,
             timeout=TIMEOUT,
             http_client=http_client,
         )
@@ -302,6 +344,8 @@ async def chat_structured(
     provider: str = None,
     model_name: str = None,
     bypass_cache: bool = False,
+    base_url: str = None,
+    timeout: httpx.Timeout = None,
 ) -> T:
     """
     结构化生成，返回 Pydantic 模型实例。
@@ -316,6 +360,9 @@ async def chat_structured(
 
     max_tokens = min(max_tokens, cfg.get("max_tokens_limit", 8192))
 
+    effective_base_url = _normalize_base_url(base_url) if base_url else cfg["base_url"]
+    _timeout = timeout or TIMEOUT
+
     async def _fallback_parse() -> T:
         text = await chat(
             api_key=api_key,
@@ -325,6 +372,8 @@ async def chat_structured(
             provider=provider,
             model_name=model_name,
             bypass_cache=bypass_cache,
+            base_url=base_url,
+            timeout=timeout,
         )
         cleaned = clean_json(text)
         try:
@@ -337,49 +386,29 @@ async def chat_structured(
         return await _fallback_parse()
 
     try:
-        if provider == "anthropic":
-            # Anthropic 同步客户端 + instructor 补丁
-            sync_client = anthropic.Anthropic(api_key=api_key, timeout=120.0)
-            client = instructor.patch(sync_client)
-            # 使用 asyncio.to_thread 调用同步方法
-            # instructor 为 Anthropic 添加了 .messages.create_with_completion
-            def sync_create():
-                return client.messages.create_with_completion(
-                    model=model_name,
-                    max_tokens=max_tokens,
-                    system=system,
-                    messages=[{"role": "user", "content": user}],
-                    response_model=response_model,
-                )
-            completion = await asyncio.to_thread(sync_create)
-            return completion
-        elif provider == "gemini":
-            # Gemini 使用 OpenAI 兼容的 API
-            client = AsyncOpenAI(
-                api_key=api_key, base_url=cfg["base_url"], timeout=TIMEOUT
-            )
-            client = instructor.patch(client)
-            completion = await client.chat.completions.create_with_completion(
+        if provider == "anthropic" and not base_url:
+            # Anthropic 异步客户端
+            async_client = anthropic.AsyncAnthropic(api_key=api_key, timeout=_timeout.read)
+            client = instructor.from_anthropic(async_client)
+            result = await client.messages.create(
                 model=model_name,
                 max_tokens=max_tokens,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
+                system=system,
+                messages=[{"role": "user", "content": user}],
                 response_model=response_model,
             )
-            return completion
+            return result
         else:
-            # deepseek, openai, doubao 等使用 OpenAI 兼容的 API
-            http_client = httpx.AsyncClient(timeout=TIMEOUT, trust_env=False)
-            client = AsyncOpenAI(
+            # deepseek, openai, gemini, doubao 及自定义中转地址，使用 OpenAI 兼容的 API
+            http_client = httpx.AsyncClient(timeout=_timeout, trust_env=False)
+            openai_client = AsyncOpenAI(
                 api_key=api_key,
-                base_url=cfg["base_url"],
-                timeout=TIMEOUT,
+                base_url=effective_base_url,
+                timeout=_timeout,
                 http_client=http_client,
             )
-            client = instructor.patch(client)
-            completion = await client.chat.completions.create_with_completion(
+            client = instructor.from_openai(openai_client)
+            result = await client.chat.completions.create(
                 model=model_name,
                 max_tokens=max_tokens,
                 messages=[
@@ -388,7 +417,7 @@ async def chat_structured(
                 ],
                 response_model=response_model,
             )
-            return completion
+            return result
     except Exception:
         # instructor 解析失败时，自动回退到普通 chat + Pydantic 验证
         return await _fallback_parse()

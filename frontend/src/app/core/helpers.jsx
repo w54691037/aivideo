@@ -212,8 +212,8 @@ const WORKFLOW_STEPS = [
   { id: 'story', icon: '📖', label: '故事剧本', page: 'story' },
   { id: 'assets', icon: '🎨', label: '生图工作台', page: 'assets' },
   { id: 'asset-library', icon: '🗂️', label: '资产库', page: 'asset-library' },
-  { id: 'storyboard', icon: '🎬', label: '分镜脚本', page: 'storyboard' },
-  { id: 'video', icon: '🎥', label: '分镜视频', page: 'storyboard' },
+  { id: 'knowledge-base', icon: '📚', label: '知识库', page: 'knowledge-base' },
+  { id: 'storyboard', icon: '🎬', label: '分镜制作', page: 'storyboard' },
   { id: 'preview', icon: '👁️', label: '视频预览', page: 'preview' },
 ];
 
@@ -239,12 +239,12 @@ function computeWorkflowStatus(project, stageStatus = {}) {
   const storyText = getStoryText(merged).trim();
   const storyChapters = Array.isArray(merged?.story?.chapters) ? merged.story.chapters : [];
   const hasStory = storyText.length > 0 || storyChapters.length > 0;
-  const hasGlobalSettings = !!(merged?.global_settings && typeof merged.global_settings === 'object');
   const base = {
-    'global-settings': hasGlobalSettings ? 'completed' : 'completed',
+    'global-settings': 'completed',
     'story': hasStory ? 'completed' : 'pending',
     'assets': hasExtractedAssetDefinitions(merged) ? 'completed' : 'pending',
     'asset-library': hasAllCharacterAssets(merged) ? 'completed' : 'pending',
+    'knowledge-base': 'always-visible',
     'storyboard': Array.isArray(merged?.storyboard?.frames) && merged.storyboard.frames.length > 0 ? 'completed' : 'pending',
     'video': hasVideo ? 'completed' : 'pending',
     'preview': hasVideo ? 'completed' : 'always-visible',
@@ -265,20 +265,20 @@ function computeWorkflowStatus(project, stageStatus = {}) {
 
 function getWorkflowActiveStep(page, workflowStatus = {}) {
   if (page === 'asset-target') return 'assets';
-  if (page === 'storyboard') {
-    return (workflowStatus.video === 'running' || workflowStatus.video === 'completed') ? 'video' : 'storyboard';
-  }
   if (page === 'text-import') return 'story';
   const step = WORKFLOW_STEPS.find(x => x.page === page || x.id === page);
   return step?.id || 'global-settings';
 }
 
 function getBlockedWorkflowStep(targetStepId, workflowStatus = {}) {
-  if (targetStepId === 'preview') return null;
+  if (targetStepId === 'preview' || targetStepId === 'knowledge-base') return null;
   const targetIndex = WORKFLOW_STEPS.findIndex(step => step.id === targetStepId);
   if (targetIndex <= 0) return null;
+  // 分镜制作页面导航时跳过资产库检查（只需有故事剧本即可），资产库校验在生成视频按钮点击时进行
+  const skipSteps = ['knowledge-base', ...((targetStepId === 'storyboard') ? ['asset-library'] : [])];
   for (let i = 0; i < targetIndex; i++) {
     const stepId = WORKFLOW_STEPS[i].id;
+    if (skipSteps.includes(stepId)) continue;
     const status = workflowStatus[stepId] || 'pending';
     if (status !== 'completed' && status !== 'always-visible') {
       return WORKFLOW_STEPS[i];
@@ -310,6 +310,8 @@ function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
   const canvasHint = aspect === '9:16'
     ? '竖版画幅 9:16，构图重心偏中上'
     : '横版画幅 16:9，构图均衡偏左';
+  // 优先使用新的 cn_prompt，兼容旧的 views 字段
+  const cnPromptHint = charPrompt?.cn_prompt || '';
   const frontHint = charPrompt?.views?.front || '';
   const sideHint = charPrompt?.views?.side || '';
   const backHint = charPrompt?.views?.back || '';
@@ -318,7 +320,7 @@ function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
     `角色名：${char?.name || ''}`,
     `角色设定：${char?.appearance || ''}`,
     '',
-    '请生成一张“角色设定规范图"成品页，二维动漫风格，信息排布清晰，可用于动画制作参考。',
+    '请生成一张”角色设定规范图”成品页，二维动漫风格，信息排布清晰，可用于动画制作参考。',
     `画幅：${canvasHint}`,
     '',
     '版式要求：',
@@ -331,6 +333,7 @@ function buildCharacterSheetPrompt(char, charPrompt, outputAspect = '16:9') {
     '',
     '补充要求：',
     '请参考已有角色设定并保持人物一致性；整页不需要背景音乐相关元素；文本标注简洁中文。',
+    cnPromptHint ? `角色提示词参考：${cnPromptHint}` : '',
     frontHint ? `正视图参考提示：${frontHint}` : '',
     sideHint ? `侧视图参考提示：${sideHint}` : '',
     backHint ? `背视图参考提示：${backHint}` : '',

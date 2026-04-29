@@ -1,19 +1,27 @@
-from app.deps_misc import (
-    app,
-    HTTPException,
-    BaseModel,
-    Optional,
-    TEMPLATES_DIR,
-    DEFAULT_VIDEO_MODEL,
+from typing import Optional
+
+import httpx
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+from app.context import TEMPLATES_DIR, app
+from modules.image_prompt_template import (
+    delete_template as _del_img_tpl,
+    get_template as _get_img_tpl,
+    list_templates as _list_img_tpl,
+    save_template as _save_img_tpl,
+)
+from modules.ai_client import chat
+from modules.file_manager import get_settings, patch_settings
+from modules.folder_manager import get_folder_structure
+from modules.style_manager import DEFAULT_STYLE
+from modules.video_model_adapter import (
     DEFAULT_OUTPUT_ASPECT,
-    VIDEO_MODEL_PROFILES,
+    DEFAULT_VIDEO_MODEL,
     OUTPUT_ASPECT_PROFILES,
-    DEFAULT_STYLE,
-    patch_settings,
-    get_settings,
-    get_folder_structure,
-    normalize_video_model,
+    VIDEO_MODEL_PROFILES,
     normalize_output_aspect,
+    normalize_video_model,
 )
 
 # ════════════════════════════════════════════════════
@@ -221,3 +229,114 @@ async def get_style(project_id: str):
 @app.get("/api/folders/{project_id}")
 async def get_folders(project_id: str):
     return get_folder_structure(project_id)
+
+
+# ── AI 连接测试 ──
+
+class TestAIConnectionRequest(BaseModel):
+    api_key: str
+    model_name: str
+    base_url: Optional[str] = None
+    provider: Optional[str] = None
+
+@app.post("/api/test-ai-connection")
+async def test_ai_connection(req: TestAIConnectionRequest):
+    api_key = (req.api_key or "").strip()
+    model_name = (req.model_name or "").strip()
+    base_url = (req.base_url or "").strip().rstrip("/") or None
+    provider = (req.provider or "").strip() or None
+    if not api_key:
+        raise HTTPException(400, "api_key 不能为空")
+    if not model_name:
+        raise HTTPException(400, "model_name 不能为空")
+    try:
+        reply = await chat(
+            api_key=api_key,
+            system="你是助手。",
+            user="请只回复 ok，不要多余内容。",
+            max_tokens=10,
+            model_name=model_name,
+            base_url=base_url,
+            provider=provider,
+            bypass_cache=True,
+        )
+        return {"ok": True, "reply": reply[:100]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# ── 视频中转 API 连接测试 ──
+
+class TestVideoConnectionRequest(BaseModel):
+    api_key: str
+    base_url: str
+
+@app.post("/api/test-video-connection")
+async def test_video_connection(req: TestVideoConnectionRequest):
+    api_key = (req.api_key or "").strip()
+    base_url = (req.base_url or "").strip().rstrip("/")
+    if not api_key:
+        raise HTTPException(400, "api_key 不能为空")
+    if not base_url:
+        raise HTTPException(400, "base_url 不能为空")
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{base_url}/models", headers=headers)
+        if resp.status_code == 200:
+            data = resp.json()
+            models = [m.get("id", "") for m in (data.get("data") or [])[:3]]
+            return {"ok": True, "reply": f"连接成功，可用模型：{', '.join(models) or '(未返回列表)'}"}
+        else:
+            try:
+                detail = resp.json().get("error", {}).get("message") or resp.text[:200]
+            except Exception:
+                detail = resp.text[:200] or f"HTTP {resp.status_code}"
+            return {"ok": False, "error": f"HTTP {resp.status_code}：{detail}"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# ════════════════════════════════════════════════════
+# 文生图提示词模板管理
+# ════════════════════════════════════════════════════
+
+@app.get("/api/image-prompt-templates")
+async def list_image_prompt_templates():
+    return {"templates": _list_img_tpl()}
+
+
+@app.get("/api/image-prompt-templates/{name}")
+async def get_image_prompt_template(name: str):
+    tpl = _get_img_tpl(name)
+    if not tpl:
+        raise HTTPException(404, f"模板 {name} 不存在")
+    return tpl
+
+
+class ImagePromptTemplateBody(BaseModel):
+    name: str
+    style_quality: str = ""
+    image_form: str = ""
+    extra_notes: str = ""
+
+
+@app.put("/api/image-prompt-templates/{name}")
+async def save_image_prompt_template(name: str, body: ImagePromptTemplateBody):
+    data = body.model_dump()
+    data["name"] = name
+    return _save_img_tpl(data)
+
+
+@app.post("/api/image-prompt-templates")
+async def create_image_prompt_template(body: ImagePromptTemplateBody):
+    return _save_img_tpl(body.model_dump())
+
+
+@app.delete("/api/image-prompt-templates/{name}")
+async def delete_image_prompt_template(name: str):
+    try:
+        _del_img_tpl(name)
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(400, str(e))

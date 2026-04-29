@@ -21,10 +21,14 @@ from app.helpers.settings_ops import (
 # Register routes for side effects.
 import app.routes.core as _routes_core  # noqa: F401
 import app.routes.story as _routes_story  # noqa: F401
-import app.routes.assets as _routes_assets  # noqa: F401
+import app.routes.assets_extract as _routes_assets_extract  # noqa: F401
+import app.routes.assets_generate as _routes_assets_generate  # noqa: F401
+import app.routes.assets_library as _routes_assets_library  # noqa: F401
 import app.routes.images as _routes_images  # noqa: F401
 import app.routes.videos_storyboard as _routes_videos_storyboard  # noqa: F401
+import app.routes.knowledge_bridge as _routes_knowledge_bridge  # noqa: F401
 import app.routes.misc as _routes_misc  # noqa: F401
+import app.routes.system as _routes_system  # noqa: F401
 
 
 if __name__ == "__main__":

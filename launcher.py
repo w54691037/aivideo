@@ -20,9 +20,14 @@ FRONTEND_URL = f"{BACKEND_URL}/app/index.html"
 FRONTEND_BUNDLE = ROOT_DIR / "frontend" / "dist" / "app.bundle.js"
 FRONTEND_BUILD_SCRIPT = ROOT_DIR / "scripts" / "build_frontend_bundle.sh"
 PORT         = 8000
+KB_SERVICE_DIR = Path.home() / "Desktop" / "prompt-kb-service"
+KB_VENV_DIR    = KB_SERVICE_DIR / ".venv"
+KB_SERVICE_URL = "http://127.0.0.1:8765"
+KB_PORT        = 8765
 LOCK_API_PATH = "/api/image-locks/reference"
 
 _backend_proc = None
+_kb_proc      = None
 _tray_icon    = None
 _instance_lock_file = None
 
@@ -31,6 +36,12 @@ def get_python():
     if sys.platform == "win32":
         return str(VENV_DIR / "Scripts" / "python.exe")
     return str(VENV_DIR / "bin" / "python")
+
+
+def get_kb_python():
+    if sys.platform == "win32":
+        return str(KB_VENV_DIR / "Scripts" / "python.exe")
+    return str(KB_VENV_DIR / "bin" / "python")
 
 
 def is_port_open(port):
@@ -45,6 +56,14 @@ def backend_supports_lock_api(timeout=1.5):
             data = json.loads(r.read().decode("utf-8", errors="ignore"))
         paths = data.get("paths") or {}
         return LOCK_API_PATH in paths
+    except Exception:
+        return False
+
+
+def kb_service_ready(timeout=1.5):
+    try:
+        with urlopen(f"{KB_SERVICE_URL}/api/health", timeout=timeout) as r:
+            return r.status == 200
     except Exception:
         return False
 
@@ -77,6 +96,20 @@ def is_our_backend_pid(pid):
         return False
 
 
+def is_our_kb_pid(pid):
+    if not pid:
+        return False
+    try:
+        out = subprocess.check_output(
+            ["lsof", "-p", str(pid)],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        return str(KB_SERVICE_DIR) in out
+    except Exception:
+        return False
+
+
 def stop_pid(pid):
     if not pid:
         return
@@ -91,6 +124,15 @@ def wait_for_backend(timeout=30):
     deadline = time.time() + timeout
     while time.time() < deadline:
         if is_port_open(PORT):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def wait_for_kb_service(timeout=12):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if kb_service_ready():
             return True
         time.sleep(0.5)
     return False
@@ -196,6 +238,39 @@ def start_backend():
     )
 
 
+def start_kb_service():
+    global _kb_proc
+    if not (KB_SERVICE_DIR / "app" / "main.py").exists():
+        print(f"[WARN] 未找到独立知识库服务目录，跳过自动启动：{KB_SERVICE_DIR}")
+        return
+    if is_port_open(KB_PORT):
+        if kb_service_ready():
+            return
+        pid = get_listen_pid(KB_PORT)
+        if pid and is_our_kb_pid(pid):
+            print("[INFO] 检测到旧知识库服务，正在重启...")
+            stop_pid(pid)
+        else:
+            print(f"[WARN] {KB_PORT} 端口已被其他程序占用，知识库服务未自动启动。")
+            return
+
+    python = get_kb_python()
+    if not Path(python).exists():
+        print(f"[WARN] 知识库服务 Python 环境不存在，跳过自动启动：{python}")
+        return
+
+    kwargs = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    _kb_proc = subprocess.Popen(
+        [python, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(KB_PORT)],
+        cwd=str(KB_SERVICE_DIR),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **kwargs,
+    )
+
+
 def stop_backend():
     global _backend_proc
     if _backend_proc and _backend_proc.poll() is None:
@@ -207,16 +282,38 @@ def stop_backend():
         _backend_proc = None
 
 
-def restart_backend():
+def stop_kb_service():
+    global _kb_proc
+    if _kb_proc and _kb_proc.poll() is None:
+        _kb_proc.terminate()
+        try:
+            _kb_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _kb_proc.kill()
+        _kb_proc = None
+
+
+def restart_services():
+    stop_kb_service()
     stop_backend()
     time.sleep(1)
+    start_kb_service()
     start_backend()
+    wait_for_kb_service(10)
     wait_for_backend(20)
     update_tray_status()
 
 
 def backend_status():
     if _backend_proc and _backend_proc.poll() is None and is_port_open(PORT):
+        return "运行中 ✓"
+    return "已停止 ✗"
+
+
+def kb_status():
+    if not (KB_SERVICE_DIR / "app" / "main.py").exists():
+        return "未安装"
+    if (_kb_proc and _kb_proc.poll() is None and is_port_open(KB_PORT)) or kb_service_ready():
         return "运行中 ✓"
     return "已停止 ✗"
 
@@ -269,7 +366,7 @@ def update_tray_status():
         img = make_icon(running)
         if img:
             _tray_icon.icon = img
-        _tray_icon.title = f"漫剧AI工作室 — 后端{backend_status()}"
+        _tray_icon.title = f"漫剧AI工作室 — 后端{backend_status()} | 知识库{kb_status()}"
         _tray_icon.update_menu()
     except Exception:
         pass
@@ -282,9 +379,10 @@ def build_menu():
         open_browser()
 
     def on_restart(icon, item):
-        threading.Thread(target=restart_backend, daemon=True).start()
+        threading.Thread(target=restart_services, daemon=True).start()
 
     def on_quit(icon, item):
+        stop_kb_service()
         stop_backend()
         icon.stop()
 
@@ -295,7 +393,11 @@ def build_menu():
             lambda item: f"后端状态：{backend_status()}",
             None, enabled=False,
         ),
-        pystray.MenuItem("🔄 重启后端", on_restart),
+        pystray.MenuItem(
+            lambda item: f"知识库状态：{kb_status()}",
+            None, enabled=False,
+        ),
+        pystray.MenuItem("🔄 重启全部服务", on_restart),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("❌ 退出", on_quit),
     )
@@ -306,14 +408,18 @@ def main():
 
     PROJECTS_DIR.mkdir(exist_ok=True)
 
-    print("[1/3] 启动后端服务...")
+    print("[1/4] 启动知识库服务...")
+    start_kb_service()
+    wait_for_kb_service(timeout=10)
+
+    print("[2/4] 启动后端服务...")
     start_backend()
 
-    print("[2/3] 等待后端就绪...")
+    print("[3/4] 等待后端就绪...")
     ready = wait_for_backend(timeout=30)
 
     if ready:
-        print("[3/3] 启动托盘...")
+        print("[4/4] 启动托盘...")
     else:
         _show_error(
             "后端启动超时（30秒）。\n"
@@ -347,7 +453,7 @@ def main():
         _tray_icon = pystray.Icon(
             name="manga_ai_studio",
             icon=icon_img,
-            title=f"漫剧AI工作室 — 后端{backend_status()}",
+            title=f"漫剧AI工作室 — 后端{backend_status()} | 知识库{kb_status()}",
             menu=build_menu(),
         )
         print(f"OK 托盘图标已显示，后端：{BACKEND_URL}")

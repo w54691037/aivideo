@@ -17,37 +17,62 @@ function AssetSelectorModal({
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 60;
 
-  // 根据参数决定使用哪种资产源
-  const useApiMode = !!projectId && !assets.length;
+  // 跟踪"上一次 isOpen 的值"，确保只在 false→true 跳变时才重置/重载
+  const prevIsOpenRef = React.useRef(false);
+  // 正在进行中的 fetch 的 abort controller，用于关闭时取消请求
+  const abortControllerRef = React.useRef(null);
+
+  // 根据参数决定使用哪种资产源（始终优先用API模式，assets prop仅作兜底）
+  const useApiMode = !!projectId;
 
   // 当prop改变时更新本地状态
   useEffect(() => {
     setLocalCategory(category);
   }, [category]);
 
-  // 关闭时重置状态
+  // 只在 isOpen 真正发生 false→true 跳变时重置并加载；关闭时取消请求
   useEffect(() => {
+    const wasOpen = prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+
     if (!isOpen) {
+      // 关闭时：取消正在进行中的 fetch，重置选中/搜索/错误状态
+      // 注意：不清空 libraryAssets，保留缓存供下次打开时即时显示（减少闪烁）
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
       setSelectedId('');
       setKeyword('');
       setLoadError('');
       setPage(1);
+      return;
     }
-  }, [isOpen]);
 
-  useEffect(() => {
+    // isOpen === true，但只在从 false 跳变到 true 时才重载
+    if (wasOpen) return; // 已经是打开状态，父组件重渲染，不触发重载
+
+    // 真正的打开事件：重置搜索/分页，但不立即清空图片（避免空白闪烁）
+    setSelectedId('');
+    setKeyword('');
     setPage(1);
-  }, [keyword, localCategory, isOpen]);
 
-  // 从API加载资产库
-  useEffect(() => {
-    if (!isOpen || !useApiMode) return;
+    if (!useApiMode) return;
+
+    // 取消上一次未完成的请求
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     async function fetchAssetLibrary() {
       setLoading(true);
       setLoadError('');
       try {
-        const res = await fetch(`${API}/api/assets/library/${projectId}`);
+        const res = await fetch(`${API}/api/assets/library/${projectId}`, {
+          signal: controller.signal,
+        });
         if (!res.ok) throw new Error('加载资产库失败');
         const data = await res.json();
 
@@ -75,15 +100,23 @@ function AssetSelectorModal({
         }
         setLibraryAssets(allAssets);
       } catch (err) {
+        if (err.name === 'AbortError') return; // 正常取消，忽略
         console.error('加载资产库失败:', err);
         setLoadError(err?.message || '加载资产库失败');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     }
 
     fetchAssetLibrary();
   }, [isOpen, projectId, useApiMode]);
+
+  // 关键词/分类变化时重置分页（但不重新 fetch）
+  useEffect(() => {
+    setPage(1);
+  }, [keyword, localCategory]);
 
   // 确定要显示的资产列表
   const sourceAssets = useApiMode ? libraryAssets : assets;

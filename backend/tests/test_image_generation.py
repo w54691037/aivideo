@@ -17,23 +17,26 @@ class TestImageGenerationConfig(unittest.TestCase):
             "model_config": {"img_provider": "dreamina"},
             "image_provider": {"endpoint": "https://example.com/image-api"},
         }
-        provider, endpoint = resolve_image_provider(project_id="p1", settings=settings)
+        provider, endpoint, model_name = resolve_image_provider(project_id="p1", settings=settings)
         self.assertEqual(provider, "dreamina")
         self.assertEqual(endpoint, "https://example.com/image-api")
+        self.assertEqual(model_name, "")
 
     def test_resolve_image_provider_from_env_fallback(self):
         with patch.dict(os.environ, {
             "MANGA_IMAGE_PROVIDER": "dreamina",
             "MANGA_IMAGE_API_ENDPOINT": "https://env.example.com/endpoint",
         }, clear=False):
-            provider, endpoint = resolve_image_provider(project_id="", settings={})
+            provider, endpoint, model_name = resolve_image_provider(project_id="", settings={})
         self.assertEqual(provider, "dreamina")
         self.assertEqual(endpoint, "https://env.example.com/endpoint")
+        self.assertEqual(model_name, "")
 
     def test_resolve_image_provider_uses_default_endpoint(self):
-        provider, endpoint = resolve_image_provider(project_id="", settings={})
+        provider, endpoint, model_name = resolve_image_provider(project_id="", settings={})
         self.assertEqual(provider, "dreamina")
         self.assertEqual(endpoint, DEFAULT_DREAMINA_ENDPOINT)
+        self.assertEqual(model_name, "")
 
 
 class TestImageGenerationRuntime(unittest.IsolatedAsyncioTestCase):

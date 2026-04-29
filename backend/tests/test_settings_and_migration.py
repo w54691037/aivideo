@@ -357,6 +357,91 @@ class TestApiIntegration(unittest.TestCase):
         self.assertTrue(payload.get("from_persisted"))
         mock_resume.assert_awaited_once()
 
+    def test_asset_library_endpoint_returns_synced_videos(self):
+        save_assets(self.project_id, {
+            "characters": [],
+            "scenes": [],
+            "asset_groups": [],
+        })
+        save_storyboard(self.project_id, {
+            "frames": [{
+                "id": "frame_1",
+                "sequence": 3,
+                "chapter": "第一章",
+            }]
+        })
+
+        videos_dir = file_manager.PROJECTS_DIR / self.project_id / "videos"
+        videos_dir.mkdir(parents=True, exist_ok=True)
+        (videos_dir / "shot.mp4").write_bytes(b"video")
+
+        save_video_results(self.project_id, [{
+            "id": "vid_asset_1",
+            "project_id": self.project_id,
+            "created_at": "2026-04-15T10:00:00",
+            "updated_at": "2026-04-15T10:01:00",
+            "frame_id": "frame_1",
+            "model": "seedance2.0",
+            "title": "3_旧标题",
+            "task_id": "cloud_task_3",
+            "source_url": "https://example.com/video.mp4",
+            "downloaded": True,
+            "local_url": f"/images/{self.project_id}/videos/shot.mp4",
+            "filename": "shot.mp4",
+            "size_bytes": 5,
+            "download_error": "",
+            "status": "done",
+            "error": "",
+        }])
+
+        resp = self.client.get(f"/api/assets/library/{self.project_id}")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertEqual(payload.get("stats", {}).get("video_total"), 1)
+
+        videos = payload.get("videos") or []
+        self.assertEqual(len(videos), 1)
+        video = videos[0]
+        self.assertEqual(video.get("chapter"), "第一章")
+        self.assertEqual(video.get("chapter_folder"), "第一章")
+        self.assertEqual(video.get("frame_sequence"), 3)
+        self.assertEqual(video.get("local_url"), f"/images/{self.project_id}/videos/第一章/shot.mp4")
+        self.assertTrue((videos_dir / "第一章" / "shot.mp4").exists())
+
+    def test_delete_video_endpoint_removes_nested_local_file(self):
+        nested_dir = file_manager.PROJECTS_DIR / self.project_id / "videos" / "第一章"
+        nested_dir.mkdir(parents=True, exist_ok=True)
+        target_file = nested_dir / "shot.mp4"
+        target_file.write_bytes(b"video")
+
+        save_video_results(self.project_id, [{
+            "id": "vid_delete_1",
+            "project_id": self.project_id,
+            "created_at": "2026-04-15T10:00:00",
+            "updated_at": "2026-04-15T10:01:00",
+            "frame_id": "frame_1",
+            "model": "seedance2.0",
+            "title": "1_第一章",
+            "task_id": "cloud_task_4",
+            "source_url": "https://example.com/video.mp4",
+            "downloaded": True,
+            "local_url": f"/images/{self.project_id}/videos/第一章/shot.mp4",
+            "filename": "shot.mp4",
+            "chapter": "第一章",
+            "chapter_folder": "第一章",
+            "frame_sequence": 1,
+            "size_bytes": 5,
+            "download_error": "",
+            "status": "done",
+            "error": "",
+        }])
+
+        resp = self.client.delete(f"/api/videos/{self.project_id}/vid_delete_1")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(target_file.exists())
+        self.assertFalse(nested_dir.exists())
+        self.assertEqual(get_video_results(self.project_id), [])
+
     def test_lock_reference_asset_usage_deduplicates_same_frame(self):
         save_assets(self.project_id, {
             "characters": [{

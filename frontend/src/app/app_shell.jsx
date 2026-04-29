@@ -5,8 +5,8 @@ const PAGE_TITLES = {
   assets: '生图工作台',
   'asset-target': '目标创作页',
   'asset-library': '资产库',
-  storyboard: '分镜脚本',
-  video: '分镜视频',
+  'knowledge-base': '知识库',
+  storyboard: '分镜制作',
   preview: '视频预览',
 };
 
@@ -19,6 +19,7 @@ function AppShell({ controller, toast }) {
     setCurrentProjectMeta,
     setProjectData,
     mergedProject,
+    isInitialLoading,
     stageStatus,
     workflowStatus,
     activeWorkflowStep,
@@ -28,27 +29,37 @@ function AppShell({ controller, toast }) {
     setImgApiKey,
     videoApiKey,
     setVideoApiKey,
-    videoApiEndpoint,
-    setVideoApiEndpoint,
+    videoProvider,
+    setVideoProvider,
+    videoEndpoint,
+    setVideoEndpoint,
     videoStatusEndpoint,
     setVideoStatusEndpoint,
-    seedanceModelId,
-    setSeedanceModelId,
-    wanModelId,
-    setWanModelId,
+    videoModelId,
+    setVideoModelId,
+    videoBaseUrl,
+    setVideoBaseUrl,
+    videoModelName,
+    setVideoModelName,
+    videoSecretKey,
+    setVideoSecretKey,
+    videoPublicBaseUrl,
+    setVideoPublicBaseUrl,
     outputAspectOptions,
+    videoModelOptions,
     providersConfig,
     showNewProject,
     setShowNewProject,
-    showUploadScript,
-    setShowUploadScript,
     showApiSettings,
     setShowApiSettings,
+    showDeleteProject,
+    setShowDeleteProject,
     assetStudioTarget,
     openAssetStudioTarget,
     closeAssetStudioTarget,
     syncRuntimeApiFromGlobalSettings,
     handleProjectCreated,
+    handleDeleteProject,
     handleWorkflowStepNavigation,
     refreshProject,
   } = controller;
@@ -78,9 +89,10 @@ function AppShell({ controller, toast }) {
         onProjectConfigChanged={refreshProject}
         setCurrentProject={onSelectProject}
         onNewProject={() => setShowNewProject(true)}
-        onUploadScript={() => setShowUploadScript(true)}
+        onDeleteProject={() => setShowDeleteProject(true)}
         onOpenApiSettings={() => setShowApiSettings(true)}
         onOpenStory={() => setPage('story')}
+        onGoGlobalSettings={() => setPage('global-settings')}
       />
       <div className="main">
         <MobileProjectBar
@@ -88,7 +100,6 @@ function AppShell({ controller, toast }) {
           currentProject={currentProjectMeta}
           setCurrentProject={onSelectProject}
           onNewProject={() => setShowNewProject(true)}
-          onUploadScript={() => setShowUploadScript(true)}
           onOpenStory={() => setPage('story')}
         />
         {currentProjectMeta && (
@@ -107,6 +118,11 @@ function AppShell({ controller, toast }) {
                   <p style={{ marginBottom: '20px' }}>所有创作内容将按项目保存在本地</p>
                   <button className="btn btn-primary" onClick={() => setShowNewProject(true)}>＋ 新建项目</button>
                 </div>
+              ) : isInitialLoading ? (
+                <div className="empty-state" style={{ paddingTop: '120px' }}>
+                  <div className="empty-icon">⏳</div>
+                  <h3>加载项目数据中…</h3>
+                </div>
               ) : (
                 renderAppPage({
                   page,
@@ -120,13 +136,19 @@ function AppShell({ controller, toast }) {
                   openAssetStudioTarget,
                   closeAssetStudioTarget,
                   syncRuntimeApiFromGlobalSettings,
+                  handleProjectCreated,
                   apiKey,
                   imgApiKey,
                   videoApiKey,
-                  videoApiEndpoint,
+                  videoProvider,
+                  videoEndpoint,
                   videoStatusEndpoint,
-                  seedanceModelId,
-                  wanModelId,
+                  videoModelId,
+                  videoBaseUrl,
+                  videoModelName,
+                  videoSecretKey,
+                  videoModelOptions,
+                  outputAspectOptions,
                 })
               )}
             </div>
@@ -145,18 +167,18 @@ function AppShell({ controller, toast }) {
           onCreate={handleProjectCreated}
         />
       )}
-      {showUploadScript && (
-        <UploadScriptModal
-          onClose={() => setShowUploadScript(false)}
-          onCreate={(meta) => handleProjectCreated(meta, 'assets')}
-          apiKey={apiKey}
-          toast={toast}
+      {showDeleteProject && (
+        <DeleteProjectModal
+          projectName={currentProjectMeta?.name || ''}
+          onClose={() => setShowDeleteProject(false)}
+          onConfirm={handleDeleteProject}
         />
       )}
       {showApiSettings && (
         <ApiSettingsModal
           onClose={() => setShowApiSettings(false)}
           projectId={currentProjectMeta?.id || ''}
+          projectName={currentProjectMeta?.name || ''}
           providersConfig={providersConfig}
           currentModelConfig={mergedProject?.model_config || null}
           currentGlobalSettings={mergedProject?.global_settings || null}
@@ -168,14 +190,22 @@ function AppShell({ controller, toast }) {
           setImageApiKey={setImgApiKey}
           videoApiKey={videoApiKey}
           setVideoApiKey={setVideoApiKey}
-          videoApiEndpoint={videoApiEndpoint}
-          setVideoApiEndpoint={setVideoApiEndpoint}
+          videoProvider={videoProvider}
+          setVideoProvider={setVideoProvider}
+          videoEndpoint={videoEndpoint}
+          setVideoEndpoint={setVideoEndpoint}
           videoStatusEndpoint={videoStatusEndpoint}
           setVideoStatusEndpoint={setVideoStatusEndpoint}
-          seedanceModelId={seedanceModelId}
-          setSeedanceModelId={setSeedanceModelId}
-          wanModelId={wanModelId}
-          setWanModelId={setWanModelId}
+          videoModelId={videoModelId}
+          setVideoModelId={setVideoModelId}
+          videoBaseUrl={videoBaseUrl}
+          setVideoBaseUrl={setVideoBaseUrl}
+          videoModelName={videoModelName}
+          setVideoModelName={setVideoModelName}
+          videoSecretKey={videoSecretKey}
+          setVideoSecretKey={setVideoSecretKey}
+          videoPublicBaseUrl={videoPublicBaseUrl}
+          setVideoPublicBaseUrl={setVideoPublicBaseUrl}
         />
       )}
     </>

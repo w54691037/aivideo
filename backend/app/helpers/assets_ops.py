@@ -13,13 +13,12 @@ from PIL import Image, ImageOps
 
 from app.helpers.settings_ops import _now_iso
 from modules.file_manager import (
+    PROJECTS_DIR,
     get_assets,
     get_settings,
     list_project_images,
     save_assets,
 )
-
-PROJECTS_DIR = Path("../projects")
 
 
 def _safe_asset_name(text: str, fallback: str = "asset") -> str:
@@ -142,12 +141,22 @@ def _strip_inline_refs(text: str) -> str:
     return re.sub(r"@[\w.\-_\u4e00-\u9fa5]+", "", (text or "")).strip()
 
 
-def _get_frame_prompt_text(frame: dict) -> str:
+def _get_frame_prompt_text(frame: dict, lang: str = "zh") -> str:
+    """
+    lang: "zh" 用中文 full_prompt，"en" 优先用 en_prompt，"auto" 由调用方决定。
+    """
     vp = frame.get("video_prompt")
     if isinstance(vp, str):
+        if lang == "en" and frame.get("en_prompt"):
+            return frame["en_prompt"]
         return vp
     if isinstance(vp, dict):
+        if lang == "en":
+            return vp.get("en_prompt") or frame.get("en_prompt") or vp.get("full_prompt") or json.dumps(vp, ensure_ascii=False)
         return vp.get("full_prompt") or json.dumps(vp, ensure_ascii=False)
+    # en_prompt 也可能直接挂在 frame 上（旧格式兼容）
+    if lang == "en" and frame.get("en_prompt"):
+        return frame["en_prompt"]
     return ""
 
 
@@ -156,11 +165,19 @@ def _ensure_project_exists(project_id: str):
         raise HTTPException(404, "项目不存在")
 
 
-def _entity_category(entity_id: str) -> str:
+def _entity_category(entity_id: str, assets: Optional[dict] = None) -> str:
     if entity_id.startswith("char_"):
         return "characters"
     if entity_id.startswith("scene_"):
         return "scenes"
+    # 无前缀回退：在 assets 数据中按 id 查找实体类型
+    if assets:
+        for entity in (assets.get("characters") or []):
+            if isinstance(entity, dict) and entity.get("id") == entity_id:
+                return "characters"
+        for entity in (assets.get("scenes") or []):
+            if isinstance(entity, dict) and entity.get("id") == entity_id:
+                return "scenes"
     raise HTTPException(400, f"无法识别实体类型：{entity_id}")
 
 
@@ -178,6 +195,61 @@ def _normalize_asset_type(asset_type: str) -> str:
     if t not in allowed:
         raise HTTPException(400, f"不支持的 asset_type：{asset_type}")
     return t
+
+
+def _safe_folder_name(text: str, fallback: str = "unnamed") -> str:
+    """清理文件夹名中的非法字符，保留中文"""
+    v = re.sub(r'[\\/:*?"<>|]', "_", (text or "").strip())
+    v = re.sub(r"\s+", "_", v).strip("_")
+    return v or fallback
+
+
+def get_entity_folder_name(assets: dict, entity_id: str) -> str:
+    """
+    把 entity_id 转成人可读的文件夹名。
+    角色：C1_顾念  场景：S1_事务所
+    找不到实体时退化为 entity_id 本身（兼容旧数据）。
+    """
+    category = _entity_category(entity_id, assets)
+    entities = (assets or {}).get(category, [])
+    for idx, entity in enumerate(entities):
+        if isinstance(entity, dict) and entity.get("id") == entity_id:
+            name = _safe_folder_name(str(entity.get("name") or entity_id))
+            prefix = "C" if category == "characters" else "S"
+            return f"{prefix}{idx + 1}_{name}"
+    # 旧数据兼容：直接用 entity_id
+    return entity_id
+
+
+def get_entity_asset_dir(project_id: str, assets: dict, entity_id: str, sub: str) -> Path:
+    """
+    返回实体资产目录。
+    sub = 'draft'（草稿）或 'approved'（入库）
+    路径：projects/{id}/{category}/{C1_顾念}/{sub}/
+    """
+    category = _entity_category(entity_id, assets)
+    folder = get_entity_folder_name(assets, entity_id)
+    return PROJECTS_DIR / project_id / category / folder / sub
+
+
+def resolve_asset_file(project_id: str, assets: dict, entity_id: str, filename: str) -> Path | None:
+    """
+    兼容新旧两种路径，找到图片文件的实际位置。
+    新路径：category/{C1_顾念}/draft|approved/filename
+    旧路径：category/{entity_id}/filename
+    """
+    category = _entity_category(entity_id, assets)
+    folder = get_entity_folder_name(assets, entity_id)
+    # 新路径：先找 approved，再找 draft
+    for sub in ("approved", "draft"):
+        p = PROJECTS_DIR / project_id / category / folder / sub / filename
+        if p.exists():
+            return p
+    # 旧路径兼容
+    p = PROJECTS_DIR / project_id / category / entity_id / filename
+    if p.exists():
+        return p
+    return None
 
 
 def _asset_type_allowed_for_category(category: str, asset_type: str) -> bool:
@@ -332,7 +404,7 @@ def _load_assets_library(project_id: str, persist: bool = True, scan_legacy_slot
 
 
 def _find_entity_record(assets: dict, entity_id: str, create: bool = False) -> tuple[Optional[dict], str]:
-    category = _entity_category(entity_id)
+    category = _entity_category(entity_id, assets)
     entities = assets.setdefault(category, [])
     for entity in entities:
         if isinstance(entity, dict) and entity.get("id") == entity_id:
@@ -360,7 +432,7 @@ def generate_asset_filename(
     outfit_label: str = "",
     assets: Optional[dict] = None,
 ) -> str:
-    category = _entity_category(entity_id)
+    category = _entity_category(entity_id, assets)
     normalized_type = _normalize_asset_type(asset_type)
     if not _asset_type_allowed_for_category(category, normalized_type):
         raise HTTPException(400, f"{category} 不支持素材类型 {normalized_type}")
@@ -368,37 +440,55 @@ def generate_asset_filename(
     if not ext.startswith("."):
         ext = f".{ext}"
 
+    library = assets if isinstance(assets, dict) else (get_assets(project_id) or {})
+    folder = get_entity_folder_name(library, entity_id)
+
     if normalized_type == "O":
         outfit = _sanitize_outfit_label(outfit_label)
         if not outfit:
             raise HTTPException(400, "装扮类型 O 需要 outfit_label")
-        prefix = f"{entity_id}_O_{outfit}_"
+        prefix = f"{folder}_O_{outfit}_"
     else:
-        prefix = f"{entity_id}_{normalized_type}_"
+        prefix = f"{folder}_{normalized_type}_"
 
     max_seq = 0
-    asset_dir = PROJECTS_DIR / project_id / category / entity_id
-    if asset_dir.exists():
-        for f in asset_dir.iterdir():
+    # 扫描新路径 draft/ 和 approved/ 子目录
+    for sub in ("draft", "approved"):
+        sub_dir = PROJECTS_DIR / project_id / category / folder / sub
+        if sub_dir.exists():
+            for f in sub_dir.iterdir():
+                if not f.is_file():
+                    continue
+                stem = f.stem
+                if not stem.startswith(prefix):
+                    continue
+                tail = stem[len(prefix):]
+                if tail.isdigit():
+                    max_seq = max(max_seq, int(tail))
+    # 兼容旧路径
+    old_dir = PROJECTS_DIR / project_id / category / entity_id
+    if old_dir.exists():
+        for f in old_dir.iterdir():
             if not f.is_file():
                 continue
             stem = f.stem
-            if not stem.startswith(prefix):
-                continue
-            tail = stem[len(prefix):]
-            if tail.isdigit():
-                max_seq = max(max_seq, int(tail))
+            # 旧文件名前缀是 entity_id_TYPE_
+            old_prefix = f"{entity_id}_{normalized_type}_"
+            if stem.startswith(old_prefix):
+                tail = stem[len(old_prefix):]
+                if tail.isdigit():
+                    max_seq = max(max_seq, int(tail))
 
-    library = assets if isinstance(assets, dict) else (get_assets(project_id) or {})
+    # 也从 approved_assets 记录里取最大序号（防止文件被删但记录还在）
     entity, _ = _find_entity_record(library, entity_id, create=False)
     if entity:
         for item in entity.get("approved_assets", []):
             fn = Path(item.get("filename") or "").stem
-            if not fn.startswith(prefix):
-                continue
-            tail = fn[len(prefix):]
-            if tail.isdigit():
-                max_seq = max(max_seq, int(tail))
+            for p in (prefix, f"{entity_id}_{normalized_type}_"):
+                if fn.startswith(p):
+                    tail = fn[len(p):]
+                    if tail.isdigit():
+                        max_seq = max(max_seq, int(tail))
 
     seq = f"{max_seq + 1:03d}"
     return f"{prefix}{seq}{ext}"
@@ -538,7 +628,7 @@ def _resolve_local_image_path(url: str) -> Path:
     rel = u[len("/images/"):]
     path = (PROJECTS_DIR / rel).resolve()
     base = PROJECTS_DIR.resolve()
-    if not str(path).startswith(str(base)):
+    if not path.is_relative_to(base):
         raise HTTPException(400, "图片路径非法")
     if not path.exists():
         raise HTTPException(404, f"图片不存在：{u}")

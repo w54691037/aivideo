@@ -10,13 +10,20 @@ function renderAppPage({
   openAssetStudioTarget,
   closeAssetStudioTarget,
   syncRuntimeApiFromGlobalSettings,
+  handleProjectCreated,
   apiKey,
   imgApiKey,
   videoApiKey,
-  videoApiEndpoint,
+  videoProvider,
+  videoEndpoint,
   videoStatusEndpoint,
-  seedanceModelId,
-  wanModelId,
+  videoModelId,
+  videoBaseUrl,
+  videoModelName,
+  videoSecretKey,
+  videoPublicBaseUrl,
+  videoModelOptions,
+  outputAspectOptions,
 }) {
   if (page === 'global-settings') {
     return (
@@ -24,6 +31,7 @@ function renderAppPage({
         project={mergedProject}
         toast={toast}
         onUpdated={refreshProject}
+        outputAspectOptions={outputAspectOptions}
         runtimeApi={{
           textApiKey: apiKey,
           imageApiKey: imgApiKey,
@@ -38,6 +46,7 @@ function renderAppPage({
       <TextImportPage
         {...commonProps}
         onUpdated={refreshProject}
+        onCreated={(meta) => handleProjectCreated(meta, 'story')}
         onGoStory={() => setPage('story')}
       />
     );
@@ -47,6 +56,7 @@ function renderAppPage({
       <StoryPage
         {...commonProps}
         onUpdated={refreshProject}
+        onCreated={(meta) => handleProjectCreated(meta, 'story')}
       />
     );
   }
@@ -55,6 +65,7 @@ function renderAppPage({
       <AssetsPage
         {...commonProps}
         imgApiKey={imgApiKey}
+        outputAspectOptions={outputAspectOptions}
         onOpenTargetStudio={openAssetStudioTarget}
         onOpenApiSettings={() => setShowApiSettings(true)}
         onUpdated={refreshProject}
@@ -83,7 +94,17 @@ function renderAppPage({
         toast={toast}
         onUpdated={refreshProject}
         onGoWorkbench={() => setPage('assets')}
+        onGoStoryboard={() => setPage('storyboard')}
         onOpenApiSettings={() => setShowApiSettings(true)}
+      />
+    );
+  }
+  if (page === 'knowledge-base') {
+    return (
+      <KnowledgeBasePage
+        project={mergedProject}
+        toast={toast}
+        onGoGlobalSettings={() => setPage('global-settings')}
       />
     );
   }
@@ -92,10 +113,16 @@ function renderAppPage({
       <StoryboardPage
         {...commonProps}
         videoApiKey={videoApiKey}
-        videoApiEndpoint={videoApiEndpoint}
+        videoProvider={videoProvider}
+        videoEndpoint={videoEndpoint}
         videoStatusEndpoint={videoStatusEndpoint}
-        seedanceModelId={seedanceModelId}
-        wanModelId={wanModelId}
+        videoModelId={videoModelId}
+        videoSecretKey={videoSecretKey}
+        videoPublicBaseUrl={videoPublicBaseUrl}
+        videoBaseUrl={videoBaseUrl}
+        videoModelName={videoModelName}
+        videoModelOptions={videoModelOptions}
+        outputAspectOptions={outputAspectOptions}
         onUpdated={refreshProject}
       />
     );

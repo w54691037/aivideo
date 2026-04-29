@@ -15,10 +15,11 @@ DEFAULT_IMAGE_PROVIDER = "dreamina"
 DEFAULT_DREAMINA_ENDPOINT = "https://visual.volcengineapi.com?Action=CVProcess&Version=2022-08-31"
 
 
-def resolve_image_provider(project_id: str = "", settings: Optional[dict] = None) -> tuple[str, str]:
+def resolve_image_provider(project_id: str = "", settings: Optional[dict] = None) -> tuple[str, str, str]:
+    """返回 (provider, endpoint, model_name)"""
     current_settings = settings if isinstance(settings, dict) else (get_settings(project_id) if project_id else {})
     model_config = current_settings.get("model_config", {}) if isinstance(current_settings, dict) else {}
-    image_provider_cfg = current_settings.get("image_provider", {}) if isinstance(current_settings, dict) else {}
+    image_provider_cfg = current_settings.get("image_provider") or current_settings.get("global_settings", {}).get("image_provider") or {}
     provider = str(
         model_config.get("img_provider")
         or os.getenv("MANGA_IMAGE_PROVIDER")
@@ -29,7 +30,19 @@ def resolve_image_provider(project_id: str = "", settings: Optional[dict] = None
         or os.getenv("MANGA_IMAGE_API_ENDPOINT")
         or DEFAULT_DREAMINA_ENDPOINT
     ).strip()
-    return provider or DEFAULT_IMAGE_PROVIDER, endpoint or DEFAULT_DREAMINA_ENDPOINT
+    model_name = str(
+        (image_provider_cfg.get("model_name") if isinstance(image_provider_cfg, dict) else "")
+        or ""
+    ).strip()
+    # 有中转地址时自动切换到 openai_compat provider
+    base_url = str(
+        (image_provider_cfg.get("base_url") if isinstance(image_provider_cfg, dict) else "")
+        or ""
+    ).strip()
+    if base_url:
+        provider = "openai_compat"
+        endpoint = base_url.rstrip("/") + "/v1/images/generations"
+    return provider or DEFAULT_IMAGE_PROVIDER, endpoint or DEFAULT_DREAMINA_ENDPOINT, model_name
 
 
 async def _url_to_base64(url: str) -> str:
@@ -59,6 +72,122 @@ async def _url_to_base64(url: str) -> str:
     return ""
 
 
+async def _generate_imagen_bytes(
+    prompt: str,
+    img_api_key: str,
+    width: int = 768,
+    height: int = 1024,
+    endpoint: str = "",
+) -> bytes:
+    """Google Imagen (nano banana2) 文生图。"""
+    api_url = endpoint.strip() or "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
+    aspect = "9:16" if height > width else ("16:9" if width > height else "1:1")
+    payload = {
+        "instances": [{"prompt": prompt}],
+        "parameters": {
+            "sampleCount": 1,
+            "aspectRatio": aspect,
+            "personGeneration": "allow_adult",
+        },
+    }
+    headers = {"Content-Type": "application/json"}
+    sep = "&" if "?" in api_url else "?"
+    url_with_key = f"{api_url}{sep}key={img_api_key}"
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(url_with_key, headers=headers, json=payload)
+    if resp.status_code >= 400:
+        raise HTTPException(502, f"Google Imagen API 错误 {resp.status_code}：{resp.text[:300]}")
+    data = resp.json()
+    predictions = data.get("predictions") or []
+    if not predictions:
+        raise HTTPException(502, "Google Imagen API 未返回图片数据")
+    b64 = predictions[0].get("bytesBase64Encoded") or predictions[0].get("image", {}).get("bytesBase64Encoded", "")
+    if not b64:
+        raise HTTPException(502, "Google Imagen API 响应中无 base64 图片数据")
+    return base64.b64decode(b64)
+
+
+async def _generate_grok_bytes(
+    prompt: str,
+    img_api_key: str,
+    width: int = 768,
+    height: int = 1024,
+    endpoint: str = "",
+) -> bytes:
+    """Grok (xAI) 文生图。"""
+    api_url = endpoint.strip() or "https://api.x.ai/v1/images/generations"
+    payload = {
+        "model": "grok-2-image",
+        "prompt": prompt,
+        "n": 1,
+        "response_format": "b64_json",
+    }
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {img_api_key}"}
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(api_url, headers=headers, json=payload)
+    if resp.status_code >= 400:
+        raise HTTPException(502, f"Grok API 错误 {resp.status_code}：{resp.text[:300]}")
+    data = resp.json()
+    items = data.get("data") or []
+    if not items:
+        raise HTTPException(502, "Grok API 未返回图片数据")
+    b64 = items[0].get("b64_json") or ""
+    if not b64:
+        url = items[0].get("url", "")
+        if url:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                r = await client.get(url)
+            return r.content
+        raise HTTPException(502, "Grok API 响应中无图片数据")
+    return base64.b64decode(b64)
+
+
+async def _generate_openai_compat_bytes(
+    prompt: str,
+    img_api_key: str,
+    width: int = 768,
+    height: int = 1024,
+    endpoint: str = "",
+    model_name: str = "gpt-image-2",
+) -> bytes:
+    """OpenAI 兼容图片生成（/v1/images/generations），支持中转服务。"""
+    api_url = endpoint.strip() or "https://api.openai.com/v1/images/generations"
+    size = f"{width}x{height}"
+    payload = {
+        "model": model_name or "gpt-image-2",
+        "prompt": prompt,
+        "n": 1,
+        "size": size,
+        "response_format": "b64_json",
+    }
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {img_api_key}"}
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        resp = await client.post(api_url, headers=headers, json=payload)
+    if resp.status_code >= 400:
+        raise HTTPException(502, f"图片 API 错误 {resp.status_code}：{resp.text[:300]}")
+    data = resp.json()
+    items = data.get("data") or []
+    if not items:
+        raise HTTPException(502, "图片 API 未返回数据")
+    b64 = items[0].get("b64_json") or ""
+    if not b64:
+        url = items[0].get("url", "")
+        if url:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                r = await client.get(url)
+            return r.content
+        raise HTTPException(502, "图片 API 响应中无图片数据")
+    return base64.b64decode(b64)
+
+
+# providers that require English prompts
+ENGLISH_PROMPT_PROVIDERS = {"imagen", "grok", "openai_compat"}
+
+
+def provider_needs_english(provider: str) -> bool:
+    return str(provider or "").strip().lower() in ENGLISH_PROMPT_PROVIDERS
+
+
 async def generate_image_bytes(
     prompt: str,
     img_api_key: str,
@@ -69,12 +198,20 @@ async def generate_image_bytes(
     strength: float = 0.75,
     provider: str = DEFAULT_IMAGE_PROVIDER,
     endpoint: str = "",
+    model_name: str = "",
 ) -> bytes:
-    """
-    统一图片生成入口。
-    当前支持 provider=dreamina，后续扩展新 provider 时在此处新增分支。
-    """
+    """统一图片生成入口，支持 dreamina / imagen / grok / openai_compat。"""
     provider_name = str(provider or DEFAULT_IMAGE_PROVIDER).strip().lower()
+
+    if provider_name == "imagen":
+        return await _generate_imagen_bytes(prompt, img_api_key, width, height, endpoint)
+
+    if provider_name == "grok":
+        return await _generate_grok_bytes(prompt, img_api_key, width, height, endpoint)
+
+    if provider_name == "openai_compat":
+        return await _generate_openai_compat_bytes(prompt, img_api_key, width, height, endpoint, model_name or "gpt-image-2")
+
     if provider_name != "dreamina":
         raise HTTPException(400, f"暂不支持的图片提供商：{provider_name}")
 

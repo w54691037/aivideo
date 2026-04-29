@@ -1,4 +1,4 @@
-function StoryPage({ project, apiKey, toast, onUpdated }) {
+function StoryPage({ project, apiKey, toast, onUpdated, onCreated }) {
   const [form, setForm] = useState({ genre: '玄幻', theme: '', outline: '', chapters: 3 });
   const [genLoading, setGenLoading] = useState(false);
   const [continueLoading, setContinueLoading] = useState(false);
@@ -15,6 +15,7 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
   const [adaptLoading, setAdaptLoading] = useState({});  // {chapter_index: bool}
   const [adaptAllLoading, setAdaptAllLoading] = useState(false);
   const [adaptProgress, setAdaptProgress] = useState('');
+  const [showUpload, setShowUpload] = useState(false);
   const adaptAllUnsubRef = useRef(null);
 
   const { startStoryStream, cancelStoryStream } = useStoryStream({
@@ -271,8 +272,68 @@ function StoryPage({ project, apiKey, toast, onUpdated }) {
         )}
       </div>
 
+      {showUpload && (
+        <UploadScriptModal
+          onClose={() => setShowUpload(false)}
+          onCreate={(meta) => {
+            setShowUpload(false);
+            if (meta) {
+              onCreated && onCreated(meta);
+            } else {
+              onUpdated && onUpdated();
+            }
+          }}
+          apiKey={apiKey}
+          projectId={project?.id || ''}
+          toast={toast}
+        />
+      )}
+
+      {/* 双入口：上传 or 创作 */}
+      {!story && (
+        <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'16px'}}>
+          <div
+            className="card"
+            style={{cursor:'pointer', border:'2px solid var(--color-border)', transition:'border-color .15s'}}
+            onClick={() => setShowUpload(true)}
+            onMouseEnter={e => e.currentTarget.style.borderColor='var(--gold)'}
+            onMouseLeave={e => e.currentTarget.style.borderColor='var(--color-border)'}
+          >
+            <div className="card-body" style={{textAlign:'center', padding:'24px 16px'}}>
+              <div style={{fontSize:'32px', marginBottom:'8px'}}>📄</div>
+              <div style={{fontWeight:700, fontSize:'15px', marginBottom:'6px'}}>上传已有剧本</div>
+              <div style={{fontSize:'12px', color:'var(--muted)', lineHeight:'1.6'}}>
+                支持 txt · docx · pdf<br/>AI 自动拆分集数
+              </div>
+            </div>
+          </div>
+          <div
+            className="card"
+            style={{cursor:'pointer', border:'2px solid var(--color-border)', transition:'border-color .15s'}}
+            onClick={() => document.getElementById('story-gen-form')?.scrollIntoView({behavior:'smooth'})}
+            onMouseEnter={e => e.currentTarget.style.borderColor='var(--gold)'}
+            onMouseLeave={e => e.currentTarget.style.borderColor='var(--color-border)'}
+          >
+            <div className="card-body" style={{textAlign:'center', padding:'24px 16px'}}>
+              <div style={{fontSize:'32px', marginBottom:'8px'}}>✨</div>
+              <div style={{fontWeight:700, fontSize:'15px', marginBottom:'6px'}}>AI 生成剧本</div>
+              <div style={{fontSize:'12px', color:'var(--muted)', lineHeight:'1.6'}}>
+                填写主题和大纲<br/>AI 自动创作多集剧情
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {story && (
+        <div style={{marginBottom:'12px'}}>
+          <button className="btn btn-ghost btn-sm" onClick={() => setShowUpload(true)}>
+            📄 重新上传剧本
+          </button>
+        </div>
+      )}
+
       {/* 创作参数 */}
-      <div className="card">
+      <div className="card" id="story-gen-form">
         <div className="card-header"><span className="step-num">1</span>创作参数</div>
         <div className="card-body">
           <div className="form-row">

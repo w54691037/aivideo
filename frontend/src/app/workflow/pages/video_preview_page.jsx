@@ -57,7 +57,7 @@ function VideoPreviewPage({ project, toast }) {
   }, [project?.storyboard?.frames]);
 
   const orderedVideos = useMemo(() => {
-    return [...(videos || [])].sort((a, b) => {
+    return (videos || []).filter(v => v.status !== 'failed' && v.status !== 'timeout').sort((a, b) => {
       const aMeta = sequenceMap[String(a?.frame_id || '').trim()] || {};
       const bMeta = sequenceMap[String(b?.frame_id || '').trim()] || {};
       const aSeq = Number(aMeta.sequence || Number.MAX_SAFE_INTEGER);
@@ -74,8 +74,8 @@ function VideoPreviewPage({ project, toast }) {
       <div className="section-header">
         <h2>👁️ 视频预览</h2>
         <div className="section-divider" />
-        <span className={`status-badge ${videos.length ? 'status-done' : 'status-pending'}`}>
-          {videos.length ? `✓ ${videos.length} 条视频` : '○ 暂无视频'}
+        <span className={`status-badge ${orderedVideos.length ? 'status-done' : 'status-pending'}`}>
+          {orderedVideos.length ? `✓ ${orderedVideos.length} 条视频` : '○ 暂无视频'}
         </span>
       </div>
 

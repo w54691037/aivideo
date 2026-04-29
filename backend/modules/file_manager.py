@@ -27,6 +27,10 @@ from fastapi import UploadFile
 logger = logging.getLogger(__name__)
 
 PROJECTS_DIR = Path("../projects")
+
+# 进程级缓存
+_migrated_ids: set[str] = set()          # 已完成迁移的 project_id
+_images_cache: dict[str, dict] = {}      # project_id → list_project_images 结果
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 
 # ── slot 映射 ──
@@ -86,11 +90,14 @@ def _migrate_if_needed(project_id: str):
     检测旧版 data.json，拆分到各独立文件后重命名为 data.json.migrated。
     幂等：已迁移的项目直接跳过。
     """
+    if project_id in _migrated_ids:
+        return
     pd = _project_dir(project_id)
     old = pd / "data.json"
     done_marker = pd / "data.json.migrated"
 
     if done_marker.exists() or not old.exists():
+        _migrated_ids.add(project_id)
         return
 
     try:
@@ -146,6 +153,7 @@ def _migrate_if_needed(project_id: str):
     done_marker.write_text(
         f"Migrated at {datetime.now().isoformat()}", encoding="utf-8"
     )
+    _migrated_ids.add(project_id)
     logger.info(f"项目 {project_id} 迁移完成")
 
 
@@ -217,10 +225,64 @@ def get_assets(project_id: str) -> Optional[dict]:
     return d if d else None
 
 
+def _migrate_storyboard_v1_to_v2(sb: dict) -> dict:
+    """将平铺帧数组（v1）迁移为按章节分桶（v2）。幂等。"""
+    if sb.get("format_version") == 2:
+        return sb
+
+    frames = sb.get("frames") or []
+    if not frames:
+        return {**sb, "format_version": 2, "chapters": []}
+
+    # 按 chapter_index 分桶；无 chapter_index 的帧按标题分组
+    buckets: dict = {}
+    title_to_idx: dict = {}
+    auto_idx = 10000
+
+    for frame in frames:
+        ch_idx = frame.get("chapter_index")
+        ch_title = frame.get("chapter", "")
+        if ch_idx is None:
+            if ch_title not in title_to_idx:
+                title_to_idx[ch_title] = auto_idx
+                auto_idx += 1
+            ch_idx = title_to_idx[ch_title]
+        ch_idx = int(ch_idx)
+        buckets.setdefault(ch_idx, []).append(frame)
+
+    plan_map = {}
+    for ch in ((sb.get("plan") or {}).get("chapters") or []):
+        plan_map[int(ch.get("chapter_index", 0))] = ch
+
+    chapters = []
+    for ch_idx in sorted(buckets.keys()):
+        ch_frames = sorted(buckets[ch_idx], key=lambda f: f.get("sequence", 9999))
+        first = ch_frames[0]
+        plan_ch = plan_map.get(ch_idx, {})
+        chapters.append({
+            "chapter_index": ch_idx,
+            "chapter_title": first.get("chapter") or plan_ch.get("chapter_title", ""),
+            "status": "done",
+            "frame_count": len(ch_frames),
+            "frames": ch_frames,
+            "chapter_ending_state": "",
+        })
+
+    result = {k: v for k, v in sb.items() if k not in ("frames", "total_frames")}
+    result.update({
+        "format_version": 2,
+        "total_frames": len(frames),
+        "chapters": chapters,
+    })
+    return result
+
+
 def get_storyboard(project_id: str) -> Optional[dict]:
     _migrate_if_needed(project_id)
     d = _read_json(_file(project_id, "storyboard.json"))
-    return d if d else None
+    if not d:
+        return None
+    return _migrate_storyboard_v1_to_v2(d)
 
 
 def get_settings(project_id: str) -> dict:
@@ -367,6 +429,7 @@ async def save_image(
 
     content = await file.read()
     target_path.write_bytes(content)
+    _images_cache.pop(project_id, None)  # 使图片缓存失效
 
     return f"{project_id}/{category}/{item_id}/{filename}"
 
@@ -379,7 +442,11 @@ def list_project_images(project_id: str) -> dict:
       "scenes":     { item_id: { slot: "/images/..." } },
     }
     兼容旧路径（characters/{id}/、images/角色/{folder}/）。
+    结果会被缓存，上传新图片时自动失效。
     """
+    if project_id in _images_cache:
+        return _images_cache[project_id]
+
     project_dir = _project_dir(project_id)
     result: dict = {"characters": {}, "scenes": {}}
 
@@ -411,4 +478,5 @@ def list_project_images(project_id: str) -> dict:
                 if folder.is_dir():
                     _scan_dir(folder, cat_key, folder.name)
 
+    _images_cache[project_id] = result
     return result

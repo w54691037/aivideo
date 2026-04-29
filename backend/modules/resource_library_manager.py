@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import shutil
@@ -7,9 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from modules.file_manager import get_assets, get_storyboard
-
-PROJECTS_DIR = Path("../projects")
+from modules.file_manager import PROJECTS_DIR, get_assets, get_storyboard
 
 
 def _safe_name(text: str, fallback: str = "unnamed") -> str:
@@ -253,3 +252,11 @@ def sync_resource_library(
         shutil.rmtree(root)
     tmp_root.rename(root)
     return {"ok": True, "path": str(root.resolve()), "stats": totals}
+
+
+async def async_sync_resource_library(
+    project_id: str,
+    assets: dict | None = None,
+    storyboard: dict | None = None,
+) -> dict[str, Any]:
+    return await asyncio.to_thread(sync_resource_library, project_id, assets, storyboard)

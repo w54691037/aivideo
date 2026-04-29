@@ -28,23 +28,37 @@
   --shadow-color-medium: var(--color-shadow-medium);
   --shadow-color-heavy: var(--color-shadow-heavy);
 
-  /* 阴影层级 */
-  --shadow-xs: 0 1px 2px var(--shadow-color);
-  --shadow-sm: 0 2px 4px var(--shadow-color);
-  --shadow-md: 0 4px 8px var(--shadow-color);
-  --shadow-lg: 0 8px 16px var(--shadow-color);
-  --shadow-xl: 0 12px 24px var(--shadow-color);
-  --shadow-2xl: 0 20px 40px var(--shadow-color);
+  /* 阴影层级 — 双层叠加：大扩散(环境光) + 小锐利(接触阴影) */
+  --shadow-xs: 0 1px 2px rgba(10,10,15,0.08), 0 1px 1px rgba(10,10,15,0.06);
+  --shadow-sm: 0 2px 6px rgba(10,10,15,0.10), 0 1px 2px rgba(10,10,15,0.08);
+  --shadow-md: 0 4px 12px rgba(10,10,15,0.12), 0 2px 4px rgba(10,10,15,0.09);
+  --shadow-lg: 0 8px 20px rgba(10,10,15,0.15), 0 3px 6px rgba(10,10,15,0.10);
+  --shadow-xl: 0 14px 30px rgba(10,10,15,0.18), 0 4px 10px rgba(10,10,15,0.12);
+  --shadow-2xl: 0 24px 48px rgba(10,10,15,0.22), 0 8px 16px rgba(10,10,15,0.14);
+
+  /* 悬浮态阴影（hover时用，比基础更深更大） */
+  --shadow-raise-sm: 0 6px 16px rgba(10,10,15,0.16), 0 2px 5px rgba(10,10,15,0.12);
+  --shadow-raise-md: 0 10px 24px rgba(10,10,15,0.20), 0 4px 8px rgba(10,10,15,0.14);
+  --shadow-raise-lg: 0 18px 36px rgba(10,10,15,0.24), 0 6px 12px rgba(10,10,15,0.16);
 
   /* 内阴影 */
-  --shadow-inner: inset 0 2px 4px var(--shadow-color);
-  --shadow-inner-sm: inset 0 1px 2px var(--shadow-color);
+  --shadow-inner: inset 0 2px 4px rgba(10,10,15,0.10);
+  --shadow-inner-sm: inset 0 1px 2px rgba(10,10,15,0.08);
+  --shadow-inset-top: inset 0 2px 6px rgba(10,10,15,0.18), inset 0 1px 2px rgba(10,10,15,0.12);
 
   /* 特殊阴影 */
-  --shadow-button: 0 2px 4px var(--shadow-color);
-  --shadow-card: 0 4px 12px var(--shadow-color);
-  --shadow-modal: 0 10px 30px var(--shadow-color-heavy);
-  --shadow-floating: 0 20px 60px var(--shadow-color-heavy);
+  --shadow-button: 0 2px 6px rgba(10,10,15,0.15), 0 1px 2px rgba(10,10,15,0.10), inset 0 1px 0 rgba(255,255,255,0.12);
+  --shadow-button-hover: 0 4px 12px rgba(10,10,15,0.20), 0 2px 4px rgba(10,10,15,0.12), inset 0 1px 0 rgba(255,255,255,0.18);
+  --shadow-button-active: inset 0 2px 5px rgba(10,10,15,0.25), inset 0 1px 2px rgba(10,10,15,0.15);
+  --shadow-card: 0 4px 14px rgba(10,10,15,0.12), 0 1px 3px rgba(10,10,15,0.09), inset 0 1px 0 rgba(255,255,255,0.55);
+  --shadow-card-hover: 0 10px 26px rgba(10,10,15,0.18), 0 3px 7px rgba(10,10,15,0.12), inset 0 1px 0 rgba(255,255,255,0.65);
+  --shadow-modal: 0 20px 48px rgba(10,10,15,0.28), 0 6px 16px rgba(10,10,15,0.18), inset 0 1px 0 rgba(255,255,255,0.5);
+  --shadow-floating: 0 32px 72px rgba(10,10,15,0.32), 0 10px 24px rgba(10,10,15,0.20);
+
+  /* 品牌光晕 — 激活/选中态专用 */
+  --shadow-gold-glow: 0 0 0 3px rgba(212,160,23,0.22), 0 4px 14px rgba(212,160,23,0.18);
+  --shadow-gold-glow-sm: 0 0 0 2px rgba(212,160,23,0.18), 0 2px 8px rgba(212,160,23,0.14);
+  --shadow-green-glow: 0 0 0 2px rgba(47,143,91,0.20), 0 3px 10px rgba(47,143,91,0.14);
 
   /* ===== 过渡系统 ===== */
   /* 过渡时长 */

@@ -11,6 +11,7 @@
 启动器会完成这些事：
 - 检查/安装 Python 依赖
 - 检查前端 bundle（缺失时自动执行 `scripts/build_frontend_bundle.sh`）
+- 自动尝试拉起桌面独立知识库服务 `~/Desktop/prompt-kb-service`（若存在）
 - 拉起后端并打开浏览器 `http://127.0.0.1:8000/app/index.html`
 
 ### 开发者手动运行
@@ -35,6 +36,7 @@ python main.py
 4. 在生图工作台与目标创作页完成图片生产
 5. 生成分镜与视频
 6. 资产库管理（按人物/场景文件夹管理素材）
+7. 知识库桥接（独立知识库服务 + 主系统自动召回）
 
 ## 3. 项目结构（精简）
 
@@ -45,6 +47,7 @@ manga-ai-studio/
 ├── projects/               # 项目运行数据（每个项目一个目录）
 ├── scripts/                # 构建与测试脚本
 ├── cloud_video_api/        # 云端视频 API（可选部署）
+├── docs/提示词知识库系统开发文档_V2.md
 ├── launcher.py             # 托盘/启动控制器
 ├── start.sh / start.bat    # 一键启动脚本
 └── docs/                   # 文档

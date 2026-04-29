@@ -2,16 +2,27 @@ function StoryboardPage({
   project,
   apiKey,
   videoApiKey,
-  videoApiEndpoint,
+  videoProvider,
+  videoEndpoint,
   videoStatusEndpoint,
-  seedanceModelId,
-  wanModelId,
+  videoModelId,
+  videoBaseUrl,
+  videoModelName,
+  videoSecretKey,
+  videoPublicBaseUrl,
+  videoModelOptions = DEFAULT_VIDEO_MODEL_OPTIONS,
+  outputAspectOptions = DEFAULT_OUTPUT_ASPECT_OPTIONS,
   toast,
   onUpdated
 }) {
   const [loading, setLoading] = useState(false);
   const [storyboard, setStoryboard] = useState(project?.storyboard || null);
   const [regenLoading, setRegenLoading] = useState({});
+  const [activeChapter, setActiveChapter] = useState(null);
+  const [activeFrameId, setActiveFrameId] = useState(null);
+  const [expandedGroups, setExpandedGroups] = useState({ 0: true });
+  const CHAPTER_GROUP_SIZE = 10;
+  const WINDOW_SIZE = 2; // 当前帧前后各显示几帧
   const [images, setImages] = useState({ characters: {}, scenes: {} });
   const [assetLibrary, setAssetLibrary] = useState(null);
   const [filterChapter, setFilterChapter] = useState('');
@@ -26,46 +37,127 @@ function StoryboardPage({
   );
   const [savingVideoModel, setSavingVideoModel] = useState(false);
 
-  // 修复问题6：videoResults 单一数据源，只通过 loadVideoResults() 维护
-  // 不再从 project.video_results 赋值，避免双数据源竞争
   const [videoResults, setVideoResults] = useState([]);
   const [videoGenerating, setVideoGenerating] = useState({});
   const [referenceUploading, setReferenceUploading] = useState({});
   const [referenceLocking, setReferenceLocking] = useState({});
 
-  const [templates, setTemplates] = useState([]);
-  const [selectedTemplate, setSelectedTemplate] = useState('仿真人写实');
-  const [templateContent, setTemplateContent] = useState('');
-  const [editingTemplate, setEditingTemplate] = useState(false);
-  const [templateTab, setTemplateTab] = useState('select');
-  const [newTemplateName, setNewTemplateName] = useState('');
-  const [creatingTemplate, setCreatingTemplate] = useState(false);
-  const [templateAiAsk, setTemplateAiAsk] = useState('');
-  const [templateAiLoading, setTemplateAiLoading] = useState(false);
-  const [templateAiSuggested, setTemplateAiSuggested] = useState('');
+  const [styleAnchor, setStyleAnchor] = useState(project?.storyboard_settings?.style_anchor || '');
+  const [showRulesModal, setShowRulesModal] = useState(false);
+  const [rulesEditorText, setRulesEditorText] = useState('');
+  const [isCustomRules, setIsCustomRules] = useState(false);
+  const [rulesLoading, setRulesLoading] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
 
-  const [globalBase, setGlobalBase] = useState('');
-  const [extractingBase, setExtractingBase] = useState(false);
-  const [baseEditing, setBaseEditing] = useState(false);
-  const [planStep, setPlanStep] = useState('idle'); // idle|planning|confirming|generating|done
-  const [plan, setPlan] = useState(null);
-  const [planTaskId, setPlanTaskId] = useState('');
   const [generateProgress, setGenerateProgress] = useState('');
-  const planUnsubRef = useRef(null);
+  const [generateTaskId, setGenerateTaskId] = useState('');
+  const [selectedChapterIndices, setSelectedChapterIndices] = useState(new Set());
+  const [navStoryExpanded, setNavStoryExpanded] = useState(false);
+  const generateUnsubRef = useRef(null);
   const localUploadInputRef = useRef(null);
   const pendingLocalUploadRef = useRef(null);
+  const activeFrameIdRef = useRef(activeFrameId);
+  // 用户主动选择的帧（仅由用户点击更新，不受 effects 影响）
+  const userSelectedFrameIdRef = useRef(activeFrameId);
+  // 同步 ref
+  useEffect(() => { activeFrameIdRef.current = activeFrameId; }, [activeFrameId]);
+  const prevProjectIdRef = useRef(project?.id);
   const { subscribeTask } = useTaskProgress();
-  const { startVideoPoll } = useVideoPoll();
+  const { startVideoPoll, getActivePollingFrameIds } = useVideoPoll();
+  // 标记首次恢复轮询已完成（防止重复执行）
+  const pollRecoveryDoneRef = useRef(false);
+
+  // 页面挂载时恢复正在轮询的任务状态
+  useEffect(() => {
+    const active = getActivePollingFrameIds(); // { frameId: taskId }
+    if (Object.keys(active).length === 0) return;
+    // 恢复 generating 状态
+    setVideoGenerating(s => {
+      const next = { ...s };
+      Object.keys(active).forEach(fid => { next[fid] = true; });
+      return next;
+    });
+    // 重新注册 callbacks，让切回来的页面能收到完成通知
+    Object.entries(active).forEach(([fid, tid]) => {
+      startVideoPoll(tid, {
+        onPolling: (rec) => {
+          if (!rec?.id) return;
+          setVideoResults(prev => prev.map(v => v.id === rec.id ? rec : v));
+        },
+        onDone: async () => {
+          setVideoGenerating(s => ({ ...s, [fid]: false }));
+          await loadVideoResults();
+          toast('视频生成完成，已自动回填预览！', 'success');
+        },
+        onFailed: (rec) => {
+          setVideoGenerating(s => ({ ...s, [fid]: false }));
+          toast(`视频生成失败：${rec?.error || rec?.status || '未知错误'}`, 'error');
+        },
+      }, 5000, fid);
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 页面刷新/首次挂载时：从 video_results 中恢复 polling/pending 任务的轮询
+  // 也用于强制拉取最新 video_results 数据
+  const videoResultsMountRef = useRef(false);
+  useEffect(() => {
+    if (videoResultsMountRef.current) return;
+    if (!project?.id) return;
+    videoResultsMountRef.current = true;
+    (async () => {
+      try {
+        const res = await fetch(`${API}/api/videos/${project.id}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const records = data.videos || [];
+        setVideoResults(records);
+        // 恢复 polling/pending 记录的轮询
+        records.forEach(rec => {
+          if (rec.status !== 'polling' && rec.status !== 'pending') return;
+          const rawId = (rec.id || '').trim();
+          const taskId = rawId.startsWith('vid_') ? rawId.slice(4) : rawId;
+          if (!taskId || !rec.frame_id) return;
+          setVideoGenerating(s => ({ ...s, [rec.frame_id]: true }));
+          startVideoPoll(taskId, {
+            onPolling: (r) => {
+              if (!r?.id) return;
+              setVideoResults(prev => prev.map(v => v.id === r.id ? r : v));
+            },
+            onDone: async () => {
+              setVideoGenerating(s => ({ ...s, [rec.frame_id]: false }));
+              toast('视频生成完成，已自动回填预览！', 'success');
+              // 重新拉取完整列表
+              try {
+                const r2 = await fetch(`${API}/api/videos/${project.id}`);
+                if (r2.ok) setVideoResults((await r2.json()).videos || []);
+              } catch (_) {}
+            },
+            onFailed: (r) => {
+              setVideoGenerating(s => ({ ...s, [rec.frame_id]: false }));
+              toast(`视频生成失败：${r?.error || r?.status || '未知错误'}`, 'error');
+            },
+          }, 5000, rec.frame_id);
+        });
+      } catch (_) {}
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    setStoryboard(project?.storyboard || null);
-    if (project?.storyboard?.global_base) setGlobalBase(project.storyboard.global_base);
-    else setGlobalBase(project?.storyboard_settings?.global_base || '');
-    if (project?.storyboard?.template_name) setSelectedTemplate(project.storyboard.template_name);
-    else if (project?.storyboard_settings?.template_name) setSelectedTemplate(project.storyboard_settings.template_name);
+    const newStoryboard = project?.storyboard || null;
+    setStoryboard(newStoryboard);
+    const newFrames = newStoryboard?.format_version === 2
+      ? (newStoryboard.chapters || []).slice().sort((a, b) => (a.chapter_index ?? 9999) - (b.chapter_index ?? 9999)).flatMap(ch => ch.frames || [])
+      : (newStoryboard?.frames || []);
+    const newChapters = [...new Set(newFrames.map(f => f.chapter).filter(Boolean))];
+    // 保留当前章节/帧，只在不存在时才重置（用 ref 避免异步时序问题）
+    setActiveChapter(prev => newChapters.includes(prev) ? prev : (newChapters[0] || null));
+    setActiveFrameId(prev => {
+      const saved = activeFrameIdRef.current;
+      if (newFrames.some(f => f.id === saved)) return saved;
+      return newFrames.some(f => f.id === prev) ? prev : null;
+    });
     setReferenceUploading({});
     setReferenceLocking({});
-    // 修复问题6：project 更新时只更新模型/画幅配置，不直接覆盖 videoResults
     setVideoModel(project?.video_model || project?.storyboard?.video_model || 'seedance2.0');
     setVideoResolution(
       String(project?.storyboard_settings?.video_resolution || project?.global_settings?.default_params?.video_quality || '1080p')
@@ -75,136 +167,175 @@ function StoryboardPage({
     setOutputAspect(
       normalizeOutputAspect(project?.storyboard_settings?.output_aspect || project?.storyboard?.output_aspect || '16:9')
     );
-    if (project) {
-      loadImages();
-      loadAssetLibrary();
-      loadVideoResults();  // 唯一数据源：始终从接口拉取
+    // light refresh 时（onUpdated 引起 parent 重取数据），只同步 storyboard 状态，不重置过滤器/生成中
+    if (prevProjectIdRef.current !== project?.id) {
+      setFilterChapter('');
+      setVideoGenerating({});
+      if (project) {
+        loadImages();
+        loadAssetLibrary();
+        loadVideoResults();
+      }
     }
-    setPlanStep('idle');
-    setPlan(null);
-    setPlanTaskId('');
-    setGenerateProgress('');
-    if (planUnsubRef.current) {
-      planUnsubRef.current();
-      planUnsubRef.current = null;
-    }
-    setFilterChapter('');
-    setVideoGenerating({});
-    loadTemplates();
-    setNewTemplateName('');
-    setTemplateAiAsk('');
-    setTemplateAiSuggested('');
+    prevProjectIdRef.current = project?.id;
+    setStyleAnchor(project?.storyboard_settings?.style_anchor || '');
   }, [project?.id, project?.storyboard, project?.video_model, project?.storyboard_settings?.output_aspect]);
 
+  // 单独监听 pending_generate_task_id，mount 时和值变化时都恢复订阅
   useEffect(() => {
-    if (project?.storyboard_settings?.global_base && !globalBase) {
-      setGlobalBase(project.storyboard_settings.global_base);
+    const pendingGenId = project?.storyboard_settings?.pending_generate_task_id || '';
+    if (!pendingGenId) {
+      // 没有挂起任务时，若当前不在生成中则清空状态
+      if (!generateUnsubRef.current) {
+        setLoading(false);
+        setGenerateTaskId('');
+        setGenerateProgress('');
+      }
+      return;
     }
-  }, [project]);
+    // 已经在订阅同一个任务，不重复订阅
+    if (generateTaskId === pendingGenId && generateUnsubRef.current) return;
+
+    if (generateUnsubRef.current) { generateUnsubRef.current(); generateUnsubRef.current = null; }
+
+    fetch(`${API}/api/tasks/${pendingGenId}`).then(r => {
+      if (!r.ok) {
+        setLoading(false);
+        setGenerateTaskId('');
+        setGenerateProgress('');
+        return;
+      }
+      setLoading(true);
+      setGenerateTaskId(pendingGenId);
+      setGenerateProgress('正在恢复生成任务...');
+      generateUnsubRef.current = subscribeTask(pendingGenId, {
+        onProgress: (p) => {
+          setGenerateProgress(`${p.progress || 0}/${p.total || '?'} - ${p.message || ''}`);
+        },
+        onDone: async () => {
+          setLoading(false);
+          setGenerateProgress('');
+          generateUnsubRef.current = null;
+          toast('分镜生成完成！', 'success');
+          if (onUpdated) await onUpdated();
+        },
+        onFailed: (p) => {
+          setLoading(false);
+          setGenerateProgress('');
+          generateUnsubRef.current = null;
+          toast('生成失败：' + (p?.error || '未知错误'), 'error');
+        },
+      });
+    }).catch(() => {
+      setLoading(false);
+      setGenerateTaskId('');
+      setGenerateProgress('');
+    });
+  }, [project?.storyboard_settings?.pending_generate_task_id]);
+
+  useEffect(() => {
+    if (!frames.length) {
+      if (activeChapter !== null) setActiveChapter(null);
+      if (activeFrameId !== null) setActiveFrameId(null);
+      return;
+    }
+
+    const nextChapters = [...new Set(frames.map(f => f.chapter).filter(Boolean))];
+    const nextChapter = nextChapters.includes(activeChapter) ? activeChapter : (nextChapters[0] || null);
+    if ((nextChapter || null) !== (activeChapter || null)) {
+      setActiveChapter(nextChapter);
+    }
+
+    const nextChapterFrames = frames.filter(f => f.chapter === nextChapter);
+    // 优先使用 state，再依次用用户点击 ref 和状态同步 ref
+    const preferredFrameId = activeFrameId || userSelectedFrameIdRef.current || activeFrameIdRef.current;
+    const nextFrameId = nextChapterFrames.some(f => f.id === preferredFrameId)
+      ? preferredFrameId
+      : (nextChapterFrames[0]?.id || null);
+    if ((nextFrameId || null) !== (activeFrameId || null)) {
+      setActiveFrameId(nextFrameId);
+    }
+  }, [storyboard, activeChapter, activeFrameId]);
 
   useEffect(() => {
     return () => {
-      if (planUnsubRef.current) {
-        planUnsubRef.current();
-        planUnsubRef.current = null;
-      }
+      if (generateUnsubRef.current) { generateUnsubRef.current(); generateUnsubRef.current = null; }
     };
   }, []);
 
-  async function loadTemplates() {
+  async function saveStyleAnchor(value) {
     try {
-      const res = await fetch(`${API}/api/templates`);
-      const data = await res.json();
-      setTemplates(data.templates || []);
-    } catch(e) {}
-  }
-
-  async function loadTemplateContent(name) {
-    try {
-      const res = await fetch(`${API}/api/templates/${encodeURIComponent(name)}`);
-      const data = await res.json();
-      setTemplateContent(data.content || '');
-    } catch(e) {}
-  }
-
-  async function saveTemplateContent() {
-    try {
-      const res = await fetch(`${API}/api/templates/${encodeURIComponent(selectedTemplate)}`, {
-        method: 'PUT',
+      const res = await fetch(`${API}/api/storyboard/style-anchor`, {
+        method: 'POST',
         headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({content: templateContent})
+        body: JSON.stringify({project_id: project.id, style_anchor: value})
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || '保存失败');
-      toast('模板已保存', 'success');
-      setEditingTemplate(false);
-      setTemplateAiSuggested('');
+      if (!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || '保存失败');
+      toast('风格锚定已保存', 'success');
     } catch(e) {
       toast(`保存失败：${e.message || e}`, 'error');
     }
   }
 
-  async function createTemplate() {
-    const name = String(newTemplateName || '').trim();
-    if (!name) return toast('请输入模板名称', 'error');
-    if (/[\\/:*?"<>|]/.test(name)) {
-      return toast('模板名称不能包含 \\ / : * ? " < > |', 'error');
-    }
-    setCreatingTemplate(true);
+  async function loadEffectiveRules() {
+    setRulesLoading(true);
     try {
-      const res = await fetch(`${API}/api/templates/${encodeURIComponent(name)}/create`, {
-        method: 'POST',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || '新建模板失败');
-      await loadTemplates();
-      setSelectedTemplate(name);
-      await loadTemplateContent(name);
-      setTemplateTab('edit');
-      setEditingTemplate(true);
-      setNewTemplateName('');
-      setTemplateAiAsk('');
-      setTemplateAiSuggested('');
-      toast('模板已新建，可直接编辑并保存', 'success');
-    } catch (e) {
-      toast(`新建失败：${e.message || e}`, 'error');
+      const res = await fetch(`${API}/api/storyboard/effective-rules?project_id=${project.id}`);
+      const data = await res.json();
+      setRulesEditorText(data.rules || '');
+      setIsCustomRules(data.is_custom || false);
+    } catch(e) {
+      toast('加载规则失败', 'error');
     }
-    setCreatingTemplate(false);
+    setRulesLoading(false);
   }
 
-  async function askTemplateAssistant() {
-    if (!apiKey) return toast('请先填写 API Key', 'error');
-    if (!project?.id) return toast('缺少项目ID', 'error');
-    setTemplateAiLoading(true);
+  async function saveCustomSystemPrompt() {
+    setSavingRules(true);
     try {
-      const res = await fetch(`${API}/api/storyboard/template-assistant`, {
+      const res = await fetch(`${API}/api/storyboard/custom-system-prompt`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: project.id,
-          api_key: apiKey,
-          template_name: selectedTemplate,
-          current_content: templateContent,
-          user_message: templateAiAsk,
-        }),
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({project_id: project.id, custom_system_prompt: rulesEditorText})
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || '模板建议生成失败');
-      const suggestion = String(data.suggested_template || '').trim();
-      if (!suggestion) throw new Error('AI 未返回有效模板');
-      setTemplateAiSuggested(suggestion);
-      toast('已生成模板建议，可一键填充', 'success');
-    } catch (e) {
-      toast(`AI 生成失败：${e.message || e}`, 'error');
+      if (!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || '保存失败');
+      toast('规则已保存，下次生成分镜时生效', 'success');
+      setShowRulesModal(false);
+    } catch(e) {
+      toast(`保存失败：${e.message || e}`, 'error');
     }
-    setTemplateAiLoading(false);
+    setSavingRules(false);
+  }
+
+  async function resetCustomRules() {
+    if (!confirm('确定恢复默认规则？你的自定义修改将被清除。')) return;
+    setRulesLoading(true);
+    try {
+      const res = await fetch(`${API}/api/storyboard/custom-system-prompt`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({project_id: project.id, custom_system_prompt: ''})
+      });
+      if (!res.ok) throw new Error('恢复失败');
+      await loadEffectiveRules();
+      setIsCustomRules(false);
+      toast('已恢复默认规则', 'success');
+    } catch(e) {
+      toast(`恢复失败：${e.message || e}`, 'error');
+    }
+    setRulesLoading(false);
+  }
+
+  function openRulesEditor() {
+    loadEffectiveRules();
+    setShowRulesModal(true);
   }
 
   async function loadImages() {
     try {
       const res = await fetch(`${API}/api/images/${project.id}`);
       setImages(await res.json());
-    } catch(e) {}
+    } catch(e) { console.error('loadImages 失败:', e); }
   }
 
   async function loadAssetLibrary() {
@@ -218,7 +349,7 @@ function StoryboardPage({
         scenes: data.scenes || [],
         asset_groups: data.asset_groups || [],
       });
-    } catch (_) {}
+    } catch (err) { console.error('loadAssetLibrary 失败:', err); }
   }
 
   async function lockAssetReference(category, itemId, assetId, frameId = '', options = {}) {
@@ -226,6 +357,8 @@ function StoryboardPage({
     const lockKey = buildReferenceUploadKey(category, itemId, frameId);
     setReferenceLocking(prev => ({ ...prev, [lockKey]: true }));
     try {
+      // assetId 为空字符串时表示清除全部锁定（mode=replace，asset_id=''）
+      const mode = assetId && options?.append ? 'append' : 'replace';
       const res = await fetch(`${API}/api/assets/lock-reference`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -233,8 +366,9 @@ function StoryboardPage({
           project_id: project.id,
           category,
           item_id: itemId,
-          asset_id: assetId,
+          asset_id: assetId || '',
           frame_id: frameId || '',
+          mode,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -243,11 +377,45 @@ function StoryboardPage({
       await loadImages();
       onUpdated && onUpdated();
       if (!options?.silentSuccess) {
-        toast('已从资产库锁定参考图', 'success');
+        toast(assetId ? '已从资产库锁定参考图' : '已清除锁定', 'success');
       }
     } catch (e) {
       toast(`锁定失败：${e.message || e}`, 'error');
       throw e;
+    } finally {
+      setReferenceLocking(prev => {
+        const next = { ...prev };
+        delete next[lockKey];
+        return next;
+      });
+    }
+  }
+
+  // 解锁单张参考图（多图数组中的某一个 lockValue）
+  async function unlockSingleRef(category, itemId, lockValueToRemove, frameId = '') {
+    if (!project?.id) return;
+    const lockKey = buildReferenceUploadKey(category, itemId, frameId);
+    setReferenceLocking(prev => ({ ...prev, [lockKey]: true }));
+    try {
+      const res = await fetch(`${API}/api/assets/unlock-single-ref`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          category,
+          item_id: itemId,
+          lock_value: lockValueToRemove,
+          frame_id: frameId || '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '解锁失败');
+      await loadAssetLibrary();
+      await loadImages();
+      onUpdated && onUpdated();
+      toast('已移除该参考图', 'success');
+    } catch (e) {
+      toast(`移除失败：${e.message || e}`, 'error');
     } finally {
       setReferenceLocking(prev => {
         const next = { ...prev };
@@ -274,12 +442,12 @@ function StoryboardPage({
       const upData = await upRes.json().catch(() => ({}));
       if (!upRes.ok) throw new Error(upData.detail || '上传失败');
       if (upData.asset_id) {
-        await lockAssetReference(category, itemId, upData.asset_id, frameId, { silentSuccess: true });
-        toast('上传成功并已锁定', 'success');
+        // append 模式：追加锁定，不覆盖已有锁定
+        await lockAssetReference(category, itemId, upData.asset_id, frameId, { silentSuccess: true, append: true });
+        toast('上传成功并已追加锁定', 'success');
       } else {
         await loadAssetLibrary();
         await loadImages();
-        onUpdated && onUpdated();
         toast('上传成功，已同步资产库', 'success');
       }
     } catch (err) {
@@ -320,7 +488,7 @@ function StoryboardPage({
       if (!res.ok) return;
       const data = await res.json();
       setVideoResults(data.videos || []);
-    } catch (_) {}
+    } catch (err) { console.error('loadVideoResults 失败:', err); }
   }
 
   async function deleteVideoRecord(videoId) {
@@ -333,132 +501,59 @@ function StoryboardPage({
       if (!res.ok) throw new Error(data.detail || '删除失败');
       await loadVideoResults();
       toast('视频已删除', 'success');
-      onUpdated && onUpdated();
     } catch (e) {
       toast(`删除失败：${e.message || e}`, 'error');
     }
   }
 
-  async function extractGlobalBase() {
-    if (!apiKey) return toast('请先填写 API Key', 'error');
-    setExtractingBase(true);
-    try {
-      const res = await fetch(`${API}/api/storyboard/extract-global-base`, {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ project_id: project.id, api_key: apiKey })
-      });
-      const data = await res.json();
-      setGlobalBase(data.global_base || '');
-      toast('全局基底已提取', 'success');
-    } catch(e) {
-      toast('提取失败', 'error');
-    }
-    setExtractingBase(false);
-  }
-
-  async function generatePlan() {
+async function generateDirect() {
     if (!apiKey) return toast('请先填写 API Key', 'error');
     if (!project?.story) return toast('请先生成剧本', 'error');
-    if (!globalBase) return toast('请先提取或填写全局基底', 'error');
-    setPlanStep('planning');
     setLoading(true);
+    setGenerateProgress('正在提交生成任务...');
     try {
-      const res = await fetch(`${API}/api/storyboard/plan`, {
+      const res = await fetch(`${API}/api/storyboard/generate-direct`, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({
           project_id: project.id,
           api_key: apiKey,
-          template_name: selectedTemplate,
-          global_base: globalBase,
           output_aspect: outputAspect,
+          chapter_indices: selectedChapterIndices.size > 0 ? [...selectedChapterIndices] : null,
+          append_mode: selectedChapterIndices.size > 0,
+          force_replan: true,
         })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || '规划生成失败');
-      setPlan(data.plan || null);
-      setPlanStep('confirming');
-      toast('分镜规划已生成，请确认后开始生成', 'success');
-    } catch(e) {
-      setPlanStep('idle');
-      toast('规划生成失败：' + e.message, 'error');
-    }
-    setLoading(false);
-  }
-
-  function updateFrameCount(chapterIndex, newCount) {
-    const nextCount = Number.isFinite(newCount) ? Math.max(1, Math.min(12, newCount)) : 1;
-    setPlan(prev => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        chapters: (prev.chapters || []).map(ch =>
-          ch.chapter_index === chapterIndex ? { ...ch, frame_count: nextCount } : ch
-        ),
-      };
-    });
-  }
-
-  async function generateFromPlan() {
-    if (!apiKey) return toast('请先填写 API Key', 'error');
-    if (!project?.story) return toast('请先生成剧本', 'error');
-    if (!plan) return toast('请先生成并确认规划', 'error');
-
-    setPlanStep('generating');
-    setLoading(true);
-    try {
-      const res = await fetch(`${API}/api/storyboard/generate-from-plan`, {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({
-          project_id: project.id,
-          api_key: apiKey,
-          template_name: selectedTemplate,
-          global_base: globalBase,
-          output_aspect: outputAspect,
-          plan: plan,
-        })
-      });
-      const data = await res.json();
       if (!res.ok) throw new Error(data.detail || '生成失败');
       const taskId = data.task_id;
-      const totalChapters = data.total_chapters || (plan?.chapters || []).length || 0;
+      const totalChapters = data.total_chapters || 0;
       if (!taskId) throw new Error('后端未返回 task_id');
-
-      setPlanTaskId(taskId);
-      setGenerateProgress(`0/${totalChapters} - 任务已提交`);
-
-      if (planUnsubRef.current) {
-        planUnsubRef.current();
-        planUnsubRef.current = null;
-      }
-
-      planUnsubRef.current = subscribeTask(taskId, {
+      setGenerateTaskId(taskId);
+      setGenerateProgress('正在分析剧本结构...');
+      if (generateUnsubRef.current) { generateUnsubRef.current(); generateUnsubRef.current = null; }
+      generateUnsubRef.current = subscribeTask(taskId, {
         onProgress: (p) => {
-          const progress = `${p.progress || 0}/${p.total || totalChapters}`;
-          setGenerateProgress(`${progress} - ${p.message || ''}`);
+          setGenerateProgress(`${p.progress || 0}/${p.total || totalChapters + 1} - ${p.message || ''}`);
         },
         onDone: async () => {
-          setPlanStep('done');
           setLoading(false);
           setGenerateProgress('');
+          generateUnsubRef.current = null;
           toast('分镜生成完成！', 'success');
           if (onUpdated) await onUpdated();
-          planUnsubRef.current = null;
         },
         onFailed: (p) => {
-          setPlanStep('confirming');
           setLoading(false);
           setGenerateProgress('');
+          generateUnsubRef.current = null;
           toast('生成失败：' + (p?.error || '未知错误'), 'error');
-          planUnsubRef.current = null;
-        }
+        },
       });
     } catch(e) {
-      toast('生成失败：' + e.message, 'error');
-      setPlanStep('confirming');
       setLoading(false);
+      setGenerateProgress('');
+      toast('生成失败：' + e.message, 'error');
     }
   }
 
@@ -473,8 +568,6 @@ function StoryboardPage({
           project_id: project.id,
           frame_id: frameId,
           api_key: apiKey,
-          template_name: selectedTemplate,
-          global_base: globalBase,
           output_aspect: outputAspect,
         })
       });
@@ -482,8 +575,16 @@ function StoryboardPage({
       const data = await res.json();
       setStoryboard(prev => {
         const next = JSON.parse(JSON.stringify(prev));
-        const frame = next.frames.find(f => f.id === frameId);
-        if (frame) frame.video_prompt = data.video_prompt;
+        // 处理 V2 格式（chapters 嵌套）
+        if (next?.format_version === 2) {
+          for (const ch of next.chapters || []) {
+            const frame = (ch.frames || []).find(f => f.id === frameId);
+            if (frame) { frame.video_prompt = data.video_prompt; break; }
+          }
+        } else {
+          const frame = (next.frames || []).find(f => f.id === frameId);
+          if (frame) frame.video_prompt = data.video_prompt;
+        }
         return next;
       });
       toast('提示词已更新', 'success');
@@ -610,15 +711,18 @@ function StoryboardPage({
     setSavingVideoModel(false);
   }
 
-  async function generateVideoForFrame(frameId) {
+  async function generateVideoForFrame(frameId, promptLang = 'zh') {
     if (!project?.id) return;
     if (!videoApiKey) return toast('请先在 API 配置中心填写视频 API Key', 'error');
-    if (!videoApiEndpoint) return toast('请先填写视频提交接口 URL', 'error');
-
-    const activeVideoModel = videoModel || 'seedance2.0';
-    const modelId = activeVideoModel === 'wan2.2'
-      ? (wanModelId || '')
-      : (seedanceModelId || '');
+    const pv = videoProvider || 'generic';
+    const isProxy = pv === 'generic';
+    const pvDefaults = VIDEO_PROVIDER_DEFAULTS[pv] || {};
+    if (isProxy && !videoBaseUrl) return toast('请先填写中转 API 地址', 'error');
+    if (pv === 'volcengine') {
+      if (!videoSecretKey) return toast('请先填写 Secret Access Key', 'error');
+    } else if (!isProxy && !(videoEndpoint || pvDefaults.endpoint)) {
+      return toast('请先填写视频提交接口 URL', 'error');
+    }
 
     setVideoGenerating(s => ({ ...s, [frameId]: true }));
     try {
@@ -629,9 +733,15 @@ function StoryboardPage({
           project_id: project.id,
           frame_id: frameId,
           video_api_key: videoApiKey,
-          video_endpoint: videoApiEndpoint,
-          video_status_endpoint: videoStatusEndpoint || '',
-          video_model_id: modelId,
+          video_secret_key: videoSecretKey || '',
+          video_provider: pv,
+          video_endpoint: isProxy ? '' : (videoEndpoint || pvDefaults.endpoint || ''),
+          video_status_endpoint: isProxy ? '' : (videoStatusEndpoint || ''),
+          video_model_id: isProxy ? '' : (videoModelId || pvDefaults.modelId || ''),
+          video_base_url: isProxy ? videoBaseUrl : '',
+          video_model_name: isProxy ? videoModelName : '',
+          video_public_base_url: videoPublicBaseUrl || '',
+          prompt_lang: promptLang,
           auto_download: true
         })
       });
@@ -673,7 +783,7 @@ function StoryboardPage({
             setVideoGenerating(s => ({ ...s, [frameId]: false }));
             toast(`视频生成失败：${rec?.error || rec?.status || '未知错误'}`, 'error');
           },
-        }, 5000);
+        }, 5000, frameId);
         return;
       }
 
@@ -685,24 +795,69 @@ function StoryboardPage({
     }
   }
 
-  const frames = storyboard?.frames || [];
+  const frames = useMemo(() => {
+    if (!storyboard) return [];
+    if (storyboard.format_version === 2 && Array.isArray(storyboard.chapters)) {
+      return storyboard.chapters
+        .slice().sort((a, b) => (a.chapter_index ?? 9999) - (b.chapter_index ?? 9999))
+        .flatMap(ch => ch.frames || []);
+    }
+    return storyboard.frames || [];
+  }, [storyboard]);
+
+  const chapterStatusMap = useMemo(() => {
+    const map = {};
+    if (storyboard?.format_version === 2) {
+      (storyboard.chapters || []).forEach(ch => {
+        map[ch.chapter_title] = ch.status;
+      });
+    }
+    return map;
+  }, [storyboard]);
   const imageLocks = project?.image_locks || { characters: {}, scenes: {} };
   const activeVideoModel = videoModel || project?.video_model || storyboard?.video_model || 'seedance2.0';
-  const activeVideoModelMeta = VIDEO_MODEL_OPTIONS.find(m => m.value === activeVideoModel) || VIDEO_MODEL_OPTIONS[0];
+  const activeVideoModelMeta = videoModelOptions.find(m => m.value === activeVideoModel) || videoModelOptions[0];
   const activeOutputAspect = normalizeOutputAspect(outputAspect || project?.storyboard_settings?.output_aspect || storyboard?.output_aspect || '16:9');
   const activeOutputAspectMeta = getAspectMeta(activeOutputAspect);
-  const chapters = [...new Set(frames.map(f => f.chapter))];
-  const filteredFrames = filterChapter ? frames.filter(f => f.chapter === filterChapter) : frames;
+  // 按 chapter_index 排序章节，避免新生成帧顺序错乱导致导航顺序不对
+  const chapterIndexMap = {};
+  frames.forEach(f => {
+    const t = f.chapter;
+    if (t && !(t in chapterIndexMap)) chapterIndexMap[t] = f.chapter_index ?? 9999;
+  });
+  const chapters = [...new Set(frames.map(f => f.chapter).filter(Boolean))]
+    .sort((a, b) => (chapterIndexMap[a] ?? 9999) - (chapterIndexMap[b] ?? 9999));
+  const currentChapter = chapters.includes(activeChapter) ? activeChapter : (chapters[0] || null);
+  const currentChapterFrames = currentChapter ? frames.filter(f => f.chapter === currentChapter) : [];
+  const currentFrameId = currentChapterFrames.some(f => f.id === activeFrameId)
+    ? activeFrameId
+    : (currentChapterFrames[0]?.id || null);
+  // 当前章节对应的剧本正文
+  const storyChapters = project?.story?.chapters || [];
+  const currentChapterText = (() => {
+    if (!currentChapter) return '';
+    const match = storyChapters.find(c => c.title === currentChapter || String(c.index) === String(currentChapter));
+    return match?.content || '';
+  })();
+  // 章节分组：每 CHAPTER_GROUP_SIZE 个章节一组
+  const chapterGroups = [];
+  for (let i = 0; i < chapters.length; i += CHAPTER_GROUP_SIZE) {
+    chapterGroups.push(chapters.slice(i, i + CHAPTER_GROUP_SIZE));
+  }
+  // 当前帧窗口：activeFrameId 前后各 WINDOW_SIZE 帧
+  const currentFrameIdx = currentFrameId ? currentChapterFrames.findIndex(f => f.id === currentFrameId) : 0;
+  const windowStart = Math.max(0, currentFrameIdx - WINDOW_SIZE);
+  const windowEnd = Math.min(currentChapterFrames.length - 1, currentFrameIdx + WINDOW_SIZE);
+  const windowFrames = currentChapterFrames.slice(windowStart, windowEnd + 1);
 
-  // 修复问题4：frameVideoMap 从 videoResults（单一数据源）构建
-  // forEach 时 videoResults 已是 insert(0,...) 头插顺序（最新在前）
-  // 第一次遇到某 frame_id 即为最新记录，后续跳过
-  const frameVideoMap = useMemo(() => {
+  // frameVideosMap：每个 frame_id 对应所有历史视频记录（数组，最新在前）
+  const frameVideosMap = useMemo(() => {
     const map = {};
     (videoResults || []).forEach(item => {
       const fid = String(item?.frame_id || '').trim();
       if (!fid) return;
-      if (!map[fid]) map[fid] = item;   // 保留最新（最先遍历到）的一条
+      if (!map[fid]) map[fid] = [];
+      map[fid].push(item);
     });
     return map;
   }, [videoResults]);
@@ -723,406 +878,258 @@ function StoryboardPage({
         {storyboard && <span className="status-badge status-done">✓ {storyboard.total_frames} 格分镜</span>}
       </div>
 
-      {/* STEP 1：模板 */}
-      <div className="card">
-        <div className="card-header"><span className="step-num">1</span>提示词风格模板</div>
-        <div className="card-body">
-          <div className="tabs" style={{marginBottom:'12px'}}>
-            <button className={`tab ${templateTab==='select'?'active':''}`} onClick={() => setTemplateTab('select')}>选择模板</button>
-            <button className={`tab ${templateTab==='edit'?'active':''}`} onClick={() => { setTemplateTab('edit'); loadTemplateContent(selectedTemplate); }}>查看/编辑</button>
+      {/* 风格锚定（画风锚定，覆盖视频提示词与文生图提示词） */}
+      <div className="card sb-setup-card">
+        <div className="sb-setup-row">
+          <div className="sb-setup-block" style={{flex:1}}>
+            <div className="sb-setup-label">风格锚定</div>
+            <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'6px'}}>
+              每格提示词必须以该描述开头，覆盖视频提示词与文生图提示词。清空即为不启用。
+            </div>
+            <input
+              type="text"
+              value={styleAnchor}
+              onChange={e => setStyleAnchor(e.target.value)}
+              onBlur={e => saveStyleAnchor(e.target.value)}
+              placeholder="例：3D次世代渲染，超写实皮肤，电影级光影"
+              style={{width:'100%', padding:'6px 8px', fontFamily:'JetBrains Mono, monospace', fontSize:'12px', border:'1px solid var(--border)', borderRadius:'4px', boxSizing:'border-box'}}
+            />
           </div>
-
-          {templateTab === 'select' && (
-            <div>
-              <div style={{display:'flex', gap:'8px', flexWrap:'wrap', marginBottom:'8px'}}>
-                {templates.map(t => (
-                  <button
-                    key={t.name}
-                    className={`btn btn-sm ${selectedTemplate===t.name ? 'btn-primary' : 'btn-ghost'}`}
-                    onClick={() => setSelectedTemplate(t.name)}
-                  >{t.name}</button>
-                ))}
-              </div>
-              <div style={{fontSize:'12px', color:'var(--muted)'}}>
-                当前选择：<strong>{selectedTemplate}</strong>
-                · AI 生成分镜提示词时将严格遵守此模板的写作规则
-              </div>
-              <div style={{display:'flex', gap:'8px', marginTop:'10px', flexWrap:'wrap'}}>
-                <input
-                  value={newTemplateName}
-                  onChange={e => setNewTemplateName(e.target.value)}
-                  placeholder="新模板名称（如：悬疑纪实）"
-                  style={{minWidth:'220px'}}
-                />
-                <button className="btn btn-ghost btn-sm" onClick={createTemplate} disabled={creatingTemplate}>
-                  {creatingTemplate ? '⏳ 新建中...' : '➕ 新建模板'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {templateTab === 'edit' && (
-            <div>
-              <div style={{display:'flex', gap:'8px', marginBottom:'8px'}}>
-                <span style={{fontSize:'12px', color:'var(--muted)', flex:1}}>
-                  编辑「{selectedTemplate}」模板规则，保存后立即生效
-                </span>
-                {editingTemplate
-                  ? <>
-                      <button className="btn btn-primary btn-sm" onClick={saveTemplateContent}>💾 保存</button>
-                      <button className="btn btn-ghost btn-sm" onClick={() => setEditingTemplate(false)}>取消</button>
-                    </>
-                  : <button className="btn btn-ghost btn-sm" onClick={() => setEditingTemplate(true)}>✏️ 编辑</button>
-                }
-              </div>
-              <div style={{marginBottom:'8px'}}>
-                <textarea
-                  value={templateAiAsk}
-                  onChange={e => setTemplateAiAsk(e.target.value)}
-                  rows={2}
-                  placeholder="告诉 AI 你希望模板偏向什么，例如：快节奏短镜头、口语台词、更强环境音"
-                  style={{width:'100%', resize:'vertical', fontSize:'12px', lineHeight:'1.6'}}
-                />
-                <div style={{display:'flex', gap:'8px', marginTop:'6px', flexWrap:'wrap'}}>
-                  <button className="btn btn-ghost btn-sm" onClick={askTemplateAssistant} disabled={templateAiLoading}>
-                    {templateAiLoading ? '⏳ 生成中...' : '🤖 AI生成模板'}
-                  </button>
-                  {templateAiSuggested && (
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => {
-                        setTemplateContent(templateAiSuggested);
-                        setEditingTemplate(true);
-                        toast('已自动填充到模板编辑区', 'success');
-                      }}
-                    >
-                      ⤵️ 采用并填充
-                    </button>
-                  )}
-                </div>
-                {templateAiSuggested && (
-                  <textarea
-                    value={templateAiSuggested}
-                    readOnly
-                    rows={6}
-                    style={{
-                      width:'100%',
-                      resize:'vertical',
-                      fontSize:'12px',
-                      lineHeight:'1.6',
-                      marginTop:'6px',
-                      background:'var(--paper2)',
-                      fontFamily:'JetBrains Mono, monospace',
-                    }}
-                  />
-                )}
-              </div>
-              <textarea
-                value={templateContent}
-                onChange={e => setTemplateContent(e.target.value)}
-                readOnly={!editingTemplate}
-                style={{
-                  width:'100%', minHeight:'260px',
-                  fontFamily:'JetBrains Mono, monospace', fontSize:'12px',
-                  border:'1px solid var(--border)', borderRadius:'6px',
-                  padding:'12px', background: editingTemplate ? 'white' : 'var(--paper2)',
-                  resize:'vertical', lineHeight:'1.7'
-                }}
-              />
-            </div>
-          )}
         </div>
       </div>
 
-      {/* STEP 2：全局基底 */}
-      <div className="card">
-        <div className="card-header"><span className="step-num">2</span>全局基底</div>
-        <div className="card-body">
-          <p style={{fontSize:'13px', color:'var(--muted)', marginBottom:'12px'}}>
-            所有镜头共享的环境基底（时代背景、气候、光线基调、色调风格），放最前面一次，各镜头不重复描述。
-          </p>
-          <div style={{display:'flex', gap:'8px', marginBottom:'10px'}}>
-            <button className="btn btn-ghost btn-sm" onClick={extractGlobalBase} disabled={extractingBase || !project?.story}>
-              {extractingBase ? '⏳ 提取中...' : '🤖 AI 自动提取'}
-            </button>
-            <button className="btn btn-ghost btn-sm" onClick={() => setBaseEditing(e => !e)}>
-              {baseEditing ? '完成编辑' : '✏️ 手动编辑'}
+      {/* 规则编辑器入口 */}
+      <div className="card sb-setup-card">
+        <div className="sb-setup-row">
+          <div className="sb-setup-block" style={{flex:1}}>
+            <div className="sb-setup-label">提示词规则编辑器</div>
+            <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'8px'}}>
+              查看和编辑 AI 写提示词时遵循的全部规则（外貌铁律、分帧规则、运镜知识等）。
+              {isCustomRules && <span style={{color:'var(--accent,#ff9800)', marginLeft:'6px'}}>（当前使用自定义规则）</span>}
+            </div>
+            <button className="btn btn-ghost" onClick={openRulesEditor}>
+              编辑全部规则
             </button>
           </div>
-          {extractingBase && <div className="loading-bar" />}
-          <textarea
-            value={globalBase}
-            onChange={e => setGlobalBase(e.target.value)}
-            readOnly={!baseEditing && !extractingBase}
-            placeholder="点击「AI 自动提取」或手动填写全局基底描述..."
-            style={{
-              width:'100%', minHeight:'80px',
-              fontFamily:'Noto Sans SC, sans-serif', fontSize:'13px',
-              border:'1px solid var(--border)', borderRadius:'6px',
-              padding:'10px 12px',
-              background: baseEditing ? 'white' : 'var(--paper2)',
-              resize:'vertical', lineHeight:'1.8'
-            }}
-          />
         </div>
       </div>
 
       {/* STEP 3：生成分镜 */}
       <div className="card">
         <div className="card-header"><span className="step-num">3</span>生成分镜</div>
-        <div className="card-body">
-          <p style={{fontSize:'13px', color:'var(--muted)', marginBottom:'12px'}}>
-            按照所选模板规则，结合全局基底，为每个关键剧情节点生成中文导演语言的视频提示词。
-          </p>
-          <div className="model-config-hint" style={{marginBottom:'10px'}}>
-            <div className="left">
-              <span>🎞️</span>
-              <span>当前视频模型：{activeVideoModelMeta.label} · 输出画幅：{activeOutputAspectMeta.label}</span>
-            </div>
-            <div style={{display:'flex', gap:'8px', flexWrap:'wrap', justifyContent:'flex-end'}}>
-              <select
-                value={activeVideoModel}
-                disabled={savingVideoModel}
-                onChange={e => saveVideoModel(e.target.value)}
-                style={{
-                  minWidth:'220px', background:'var(--paper2)',
-                  border:'1px solid var(--border)', color:'var(--ink)',
-                  borderRadius:'6px', padding:'6px 10px', fontSize:'12px'
-                }}
-              >
-                {VIDEO_MODEL_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-              <select
-                value={activeOutputAspect}
-                disabled={savingVideoModel}
-                onChange={e => saveOutputAspect(e.target.value)}
-                style={{
-                  minWidth:'140px', background:'var(--paper2)',
-                  border:'1px solid var(--border)', color:'var(--ink)',
-                  borderRadius:'6px', padding:'6px 10px', fontSize:'12px'
-                }}
-              >
-                {OUTPUT_ASPECT_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-              <select
-                value={videoResolution}
-                disabled={savingVideoModel}
-                onChange={e => saveVideoResolution(e.target.value)}
-                style={{
-                  minWidth:'120px', background:'var(--paper2)',
-                  border:'1px solid var(--border)', color:'var(--ink)',
-                  borderRadius:'6px', padding:'6px 10px', fontSize:'12px'
-                }}
-              >
-                <option value="720P">720P</option>
-                <option value="1080P">1080P</option>
-              </select>
-            </div>
-          </div>
-          <div style={{fontSize:'12px', color:'var(--muted)', marginBottom:'10px'}}>
-            {activeVideoModelMeta.copyHint} 当前统一尺寸：{activeOutputAspectMeta.resolution}。
-          </div>
-          {(loading || planStep === 'planning' || planStep === 'generating') && <div className="loading-bar" />}
-          <div style={{display:'flex', gap:'8px', flexWrap:'wrap'}}>
-            <button className="btn btn-primary" onClick={generatePlan} disabled={loading || !project?.story}>
-              {planStep === 'planning'
-                ? '⏳ 规划中...'
-                : (planStep === 'generating' ? '⏳ 生成中...' : '📋 先生成规划')}
+        <div className="card-body" style={{paddingTop:'10px', paddingBottom:'10px'}}>
+          {/* 章节选择 */}
+          {storyChapters.length > 0 && (() => {
+            const doneChapterTitles = new Set(frames.map(f => f.chapter).filter(Boolean));
+            const doneChapterIndices = storyboard?.format_version === 2
+              ? new Set((storyboard.chapters || []).filter(ch => ch.status === 'done').map(ch => ch.chapter_index))
+              : new Set(frames.map(f => f.chapter_index).filter(v => v != null));
+            const allSelected = storyChapters.every(ch => selectedChapterIndices.has(ch.index));
+            const toggleAll = () => {
+              if (allSelected) setSelectedChapterIndices(new Set());
+              else setSelectedChapterIndices(new Set(storyChapters.map(ch => ch.index)));
+            };
+            const toggleOne = (idx) => {
+              setSelectedChapterIndices(prev => {
+                const next = new Set(prev);
+                next.has(idx) ? next.delete(idx) : next.add(idx);
+                return next;
+              });
+            };
+            return (
+              <div style={{marginBottom:'8px'}}>
+                <div style={{display:'flex', alignItems:'center', gap:'6px', marginBottom:'6px'}}>
+                  <span style={{fontSize:'12px', color:'var(--muted)', fontWeight:'600'}}>选择章节</span>
+                  <button className="btn btn-ghost btn-xs" onClick={toggleAll}>
+                    {allSelected ? '取消全选' : '全选'}
+                  </button>
+                  {selectedChapterIndices.size > 0 && (
+                    <span style={{fontSize:'11px', color:'var(--muted)'}}>已选 {selectedChapterIndices.size} 章</span>
+                  )}
+                </div>
+                <div style={{display:'flex', flexWrap:'wrap', gap:'6px'}}>
+                  {storyChapters.map(ch => {
+                    const isDone = doneChapterTitles.has(ch.title) || doneChapterIndices.has(ch.index);
+                    const isSelected = selectedChapterIndices.has(ch.index);
+                    return (
+                      <button
+                        key={ch.index}
+                        onClick={() => toggleOne(ch.index)}
+                        style={{
+                          display:'flex', alignItems:'center', gap:'4px',
+                          padding:'4px 10px', borderRadius:'16px', fontSize:'12px', cursor:'pointer',
+                          border: isSelected ? '1.5px solid var(--gold)' : '1.5px solid var(--border)',
+                          background: isSelected ? '#fff9ef' : (isDone ? '#f0faf0' : 'var(--paper2)'),
+                          color: isSelected ? '#7a5a00' : (isDone ? '#2d7a2d' : 'var(--ink)'),
+                          fontWeight: isSelected ? 600 : 400,
+                        }}
+                      >
+                        {isDone && <span style={{color:'#2d7a2d', fontWeight:700}}>✓</span>}
+                        <span>第{ch.index}章</span>
+                        <span style={{maxWidth:'80px', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', opacity:0.8}}>{ch.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
+          {loading && <div className="loading-bar" />}
+          <div style={{display:'flex', gap:'8px', flexWrap:'wrap', alignItems:'center'}}>
+            <button className="btn btn-primary" onClick={generateDirect} disabled={loading || !project?.story}>
+              {loading ? '⏳ 生成中...' : (storyboard ? '🔄 重新生成' : '🎬 生成分镜')}
             </button>
-            {storyboard && (
-              <button
-                className="btn btn-ghost"
-                onClick={generatePlan}
-                disabled={loading || planStep === 'planning' || planStep === 'generating'}
-              >
-                🔄 重新规划
-              </button>
+            {generateProgress && (
+              <span style={{fontSize:'12px', color:'#7a5a00'}}>
+                {generateProgress}
+              </span>
             )}
           </div>
-          {generateProgress && (
-            <div style={{fontSize:'12px', color:'#7a5a00', marginTop:'8px'}}>
-              生成进度：{generateProgress}
-            </div>
-          )}
-          {planTaskId && planStep === 'generating' && (
-            <div style={{fontSize:'11px', color:'var(--muted)', marginTop:'4px'}}>
-              任务ID：{planTaskId}
-            </div>
-          )}
         </div>
       </div>
 
-      {planStep === 'confirming' && plan && (
-        <div className="card">
-          <div className="card-header"><span className="step-num">3.5</span>分镜规划确认</div>
-          <div className="card-body">
-            <div style={{marginBottom:'8px', color:'var(--muted)', fontSize:'13px'}}>
-              预计总镜头数：{plan.total_frames_estimate || (plan.chapters || []).reduce((s, c) => s + (c.frame_count || 0), 0)} 格
-              {plan.pacing_note ? ` · ${plan.pacing_note}` : ''}
-            </div>
-            {(plan.chapters || []).map(ch => (
-              <div
-                key={ch.chapter_index}
-                style={{
-                  display:'flex', alignItems:'center', gap:'12px',
-                  padding:'8px 0', borderBottom:'1px solid var(--border)'
-                }}
-              >
-                <span style={{minWidth:'140px', fontSize:'13px'}}>
-                  第{ch.chapter_index}章《{ch.chapter_title}》
-                </span>
-                <span style={{fontSize:'12px', color:'var(--muted)', flex:1}}>
-                  {ch.emotion_arc || '—'}
-                </span>
-                <span style={{fontSize:'12px', color:'var(--muted)'}}>镜头数：</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="12"
-                  value={ch.frame_count || 1}
-                  onChange={e => updateFrameCount(ch.chapter_index, parseInt(e.target.value || '1', 10))}
-                  style={{
-                    width:'58px', textAlign:'center', border:'1px solid var(--border)',
-                    borderRadius:'4px', padding:'4px', background:'white'
-                  }}
-                />
-              </div>
-            ))}
-            <div style={{display:'flex', gap:'8px', marginTop:'16px'}}>
-              <button className="btn btn-primary" onClick={generateFromPlan} disabled={loading}>
-                ✅ 确认规划，开始生成
-              </button>
-              <button
-                className="btn btn-ghost"
-                onClick={generatePlan}
-                disabled={loading}
-              >
-                重新规划
-              </button>
-              <button
-                className="btn btn-ghost"
-                onClick={() => {
-                  setPlanStep('idle');
-                  setPlan(null);
-                  setPlanTaskId('');
-                  setGenerateProgress('');
-                }}
-                disabled={loading}
-              >
-                取消规划
-              </button>
-            </div>
+      {/* STEP 4：分镜视频制作 */}
+      <div className="card">
+        <div className="card-header" style={{flexWrap:'wrap', gap:'6px'}}>
+          <span className="step-num">4</span>
+          分镜视频制作
+          <div style={{marginLeft:'auto', display:'flex', alignItems:'center', gap:'6px', flexWrap:'wrap'}}>
+            <select
+              value={activeVideoModel}
+              disabled={savingVideoModel}
+              onChange={e => saveVideoModel(e.target.value)}
+            >
+              {videoModelOptions.map(opt => (
+                <option key={opt.value} value={opt.value} style={{background:'#333', color:'#fff'}}>{opt.label}</option>
+              ))}
+            </select>
+            <select
+              value={activeOutputAspect}
+              disabled={savingVideoModel}
+              onChange={e => saveOutputAspect(e.target.value)}
+            >
+              {outputAspectOptions.map(opt => (
+                <option key={opt.value} value={opt.value} style={{background:'#333', color:'#fff'}}>{opt.label}</option>
+              ))}
+            </select>
+            <select
+              value={videoResolution}
+              disabled={savingVideoModel}
+              onChange={e => saveVideoResolution(e.target.value)}
+            >
+              <option value="720P" style={{background:'#333', color:'#fff'}}>720P</option>
+              <option value="1080P" style={{background:'#333', color:'#fff'}}>1080P</option>
+            </select>
+            <span style={{fontSize:'11px', color:'rgba(255,255,255,0.55)'}}>{activeOutputAspectMeta.resolution}</span>
           </div>
         </div>
-      )}
-
-      {/* STEP 4：分镜结果 */}
-      <div className="card">
-        <div className="card-header">
-          <span className="step-num">4</span>
-          分镜结果
-          {storyboard && (
-            <span style={{marginLeft:'auto', fontSize:'12px', color:'#aaa', fontWeight:'normal'}}>
-              模板：{storyboard.template_name || selectedTemplate} · 模型：{activeVideoModelMeta.label} · 画幅：{activeOutputAspectMeta.label}
-            </span>
-          )}
-        </div>
-        <div className="card-body">
+        <div className="card-body" style={{padding:0}}>
           {!storyboard && (
-            <div style={{
-              padding:'14px', border:'1px dashed var(--border)',
-              borderRadius:'8px', background:'var(--paper2)',
-              fontSize:'13px', color:'var(--muted)'
-            }}>
+            <div style={{padding:'14px', border:'1px dashed var(--border)', borderRadius:'8px', background:'var(--paper2)', fontSize:'13px', color:'var(--muted)', margin:'16px'}}>
               还没有分镜结果。点击上方「生成分镜」后，这里会展示每格结果，并可直接在卡片内生成与预览视频。
             </div>
           )}
 
           {storyboard && (
-            <>
-              <div style={{
-                display:'flex', alignItems:'center', justifyContent:'space-between',
-                gap:'8px', flexWrap:'wrap', marginBottom:'12px'
-              }}>
-                <div style={{fontSize:'12px', color:'var(--muted)'}}>
-                  共 {storyboard.total_frames || 0} 格，当前显示 {filteredFrames.length} 格
-                </div>
+            <div className="sb-layout">
+              <StoryboardNav
+                totalFrames={storyboard.total_frames}
+                chapters={chapters}
+                chapterGroups={chapterGroups}
+                expandedGroups={expandedGroups}
+                currentChapter={currentChapter}
+                frames={frames}
+                chapterStatusMap={chapterStatusMap}
+                currentChapterText={currentChapterText}
+                navStoryExpanded={navStoryExpanded}
+                currentFrameId={currentFrameId}
+                frameVideosMap={frameVideosMap}
+                onToggleGroup={(gi) => setExpandedGroups(s => ({ ...s, [gi]: !s[gi] }))}
+                onSelectChapter={(ch, frameId) => { userSelectedFrameIdRef.current = frameId || null; setActiveChapter(ch); setActiveFrameId(frameId || null); }}
+                onSelectFrame={(frameId) => { userSelectedFrameIdRef.current = frameId; setActiveFrameId(frameId); }}
+                onToggleStoryText={() => setNavStoryExpanded(v => !v)}
+              />
+
+            {/* 右侧：帧内容 */}
+            <div className="sb-content">
+                {currentChapter && (() => {
+                  const activeFrame = currentChapterFrames.find(f => f.id === currentFrameId) || currentChapterFrames[0];
+                  if (!activeFrame) return null;
+                  return (
+                    <div id={`frame-${activeFrame.id}`}>
+                      <FrameCard
+                        projectId={project?.id || ''}
+                        apiKey={apiKey}
+                        frame={activeFrame}
+                        images={images}
+                        assets={{ ...(project?.assets || {}), ...(assetLibrary || {}) }}
+                        imageLocks={imageLocks}
+                        onRegen={regenFrame}
+                        regenLoading={regenLoading}
+                        toast={toast}
+                        videoModel={videoBaseUrl ? 'generic' : activeVideoModel}
+                        outputAspect={activeOutputAspect}
+                        frameVideos={frameVideosMap[activeFrame.id] || []}
+                        onGenerateVideo={generateVideoForFrame}
+                        onDeleteVideo={deleteVideoRecord}
+                        generatingVideo={!!videoGenerating[activeFrame.id]}
+                        videoGenEnabled={!!videoApiKey && ((videoProvider === 'generic' && !!videoBaseUrl) || (videoProvider === 'volcengine' && (!!videoEndpoint || !!VIDEO_PROVIDER_DEFAULTS.volcengine?.endpoint) && !!videoSecretKey) || (videoProvider !== 'generic' && videoProvider !== 'volcengine' && !!videoEndpoint))}
+                        onUpdateFrame={updateFrame}
+                        onUploadReference={(category, itemId) => uploadAndLockReference(category, itemId, activeFrame.id)}
+                        onLockAssetReference={(category, itemId, assetId) => lockAssetReference(category, itemId, assetId, activeFrame.id)}
+                        onUnlockSingleRef={(category, itemId, lockValue) => unlockSingleRef(category, itemId, lockValue, activeFrame.id)}
+                        referenceUploadState={{ ...referenceUploading, ...referenceLocking }}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
-
-              {storyboard.global_base && (
-                <div style={{
-                  background:'var(--paper2)', borderRadius:'6px', padding:'10px 14px',
-                  marginBottom:'16px', borderLeft:'3px solid var(--gold)',
-                  fontSize:'12px', color:'#444', lineHeight:'1.8'
-                }}>
-                  <div style={{fontSize:'10px', color:'var(--muted)', marginBottom:'4px', fontWeight:600, letterSpacing:'1px'}}>
-                    全局基底
-                  </div>
-                  {storyboard.global_base}
-                </div>
-              )}
-
-              {chapters.length > 1 && (
-                <div className="filter-bar">
-                  <span style={{fontSize:'12px', color:'var(--muted)'}}>筛选章节：</span>
-                  <button className={`btn btn-sm ${!filterChapter ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setFilterChapter('')}>全部</button>
-                  {chapters.map(ch => (
-                    <button
-                      key={ch}
-                      className={`btn btn-sm ${filterChapter===ch ? 'btn-primary' : 'btn-ghost'}`}
-                      onClick={() => setFilterChapter(ch)}
-                    >{ch}</button>
-                  ))}
-                </div>
-              )}
-
-              {filteredFrames.length === 0 && (
-                <div style={{
-                  padding:'14px', border:'1px solid #ffd89b',
-                  borderRadius:'8px', background:'#fff6e6',
-                  fontSize:'13px', color:'#7a5a00'
-                }}>
-                  分镜已生成但当前没有可展示的卡片。可能是筛选条件导致，建议点击「重新生成全部」再试。
-                </div>
-              )}
-
-              {filteredFrames.length > 0 && (
-                <div className="storyboard-grid">
-                  {filteredFrames.map(frame => (
-                    <FrameCard
-                      key={frame.id}
-                      projectId={project?.id || ''}
-                      apiKey={apiKey}
-                      frame={frame}
-                      images={images}
-                      assets={{ ...(project?.assets || {}), ...(assetLibrary || {}) }}
-                      imageLocks={imageLocks}
-                      onRegen={regenFrame}
-                      regenLoading={regenLoading}
-                      toast={toast}
-                      videoModel={activeVideoModel}
-                      outputAspect={activeOutputAspect}
-                      frameVideo={frameVideoMap[frame.id] || null}
-                      onGenerateVideo={generateVideoForFrame}
-                      onDeleteVideo={deleteVideoRecord}
-                      generatingVideo={!!videoGenerating[frame.id]}
-                      videoGenEnabled={!!videoApiKey && !!videoApiEndpoint}
-                      onUpdateFrame={updateFrame}
-                      onUploadReference={(category, itemId) => uploadAndLockReference(category, itemId, frame.id)}
-                      onLockAssetReference={(category, itemId, assetId) => lockAssetReference(category, itemId, assetId, frame.id)}
-                      referenceUploadState={{ ...referenceUploading, ...referenceLocking }}
-                    />
-                  ))}
-                </div>
-              )}
-            </>
+            </div>
           )}
         </div>
       </div>
+
+      {showRulesModal && (
+        <div className="modal-overlay" onClick={() => setShowRulesModal(false)}>
+          <div className="modal" style={{maxWidth:'700px',width:'90vw'}} onClick={e => e.stopPropagation()}>
+            <div className="modal-head">提示词规则编辑器</div>
+            <div className="modal-body">
+              {rulesLoading ? (
+                <p style={{textAlign:'center',padding:'40px 0',color:'var(--muted)'}}>加载规则中...</p>
+              ) : (
+                <>
+                  <div style={{marginBottom:'8px',fontSize:'12px',color:'var(--muted)'}}>
+                    编辑 AI 生成提示词时遵循的全部规则。修改后点击保存，下次生成分镜时生效。
+                    {isCustomRules && <span style={{color:'#ff9800',marginLeft:'6px'}}>（当前使用自定义规则）</span>}
+                  </div>
+                  <textarea
+                    value={rulesEditorText}
+                    onChange={e => setRulesEditorText(e.target.value)}
+                    rows={20}
+                    style={{
+                      width:'100%', border:'1px solid var(--border)', borderRadius:'6px',
+                      padding:'10px', fontSize:'12px', fontFamily:'monospace',
+                      background:'var(--paper)', color:'var(--ink)', resize:'vertical',
+                    }}
+                  />
+                </>
+              )}
+            </div>
+            <div className="modal-foot">
+              <button className="btn btn-ghost" onClick={resetCustomRules} disabled={savingRules || rulesLoading}>
+                {rulesLoading ? '加载中...' : '恢复默认'}
+              </button>
+              <button className="btn btn-ghost" onClick={() => setShowRulesModal(false)} disabled={savingRules}>
+                取消
+              </button>
+              <button className="btn btn-primary" onClick={saveCustomSystemPrompt} disabled={savingRules || rulesLoading}>
+                {savingRules ? '保存中...' : '保存规则'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

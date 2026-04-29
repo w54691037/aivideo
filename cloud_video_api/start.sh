@@ -13,4 +13,5 @@ set -a
 source .env
 set +a
 
-python3 -m uvicorn app:app --host 0.0.0.0 --port 8788
+PYTHON_BIN="${LTX_PYTHON:-python3}"
+"${PYTHON_BIN}" -m uvicorn app:app --host 0.0.0.0 --port "${PORT:-8788}"

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+import copy
 from datetime import datetime
 from typing import Optional
 
@@ -10,6 +10,7 @@ from modules.file_manager import (
     save_assets,
     save_settings,
 )
+from modules.knowledge_bridge import DEFAULT_KNOWLEDGE_BRIDGE
 from modules.video_model_adapter import normalize_output_aspect
 
 DEFAULT_GLOBAL_SETTINGS = {
@@ -17,6 +18,7 @@ DEFAULT_GLOBAL_SETTINGS = {
         "story_model": "deepseek-chat",
         "image_model": "wan-2.2",
         "video_model": "seedance-2.0",
+        "text_base_url": "",
     },
     "default_params": {
         "aspect_ratio": "16:9",
@@ -28,11 +30,15 @@ DEFAULT_GLOBAL_SETTINGS = {
         "deepseek": "",
         "openai": "",
         "claude": "",
+        "anthropic": "",
+        "gemini": "",
+        "doubao": "",
         "seedance": "",
         "text": "",
         "image": "",
         "video": "",
     },
+    "knowledge_bridge": dict(DEFAULT_KNOWLEDGE_BRIDGE),
 }
 
 
@@ -58,7 +64,7 @@ def merge_settings(existing: dict, new_settings: dict) -> dict:
 
 def _normalize_global_settings(global_settings: Optional[dict]) -> dict:
     """将 global_settings 归一化到稳定结构，保证前后端兼容。"""
-    merged = merge_settings(json.loads(json.dumps(DEFAULT_GLOBAL_SETTINGS)), global_settings or {})
+    merged = merge_settings(copy.deepcopy(DEFAULT_GLOBAL_SETTINGS), global_settings or {})
 
     ai_model = merged.get("ai_model")
     if not isinstance(ai_model, dict):
@@ -66,6 +72,7 @@ def _normalize_global_settings(global_settings: Optional[dict]) -> dict:
     ai_model["story_model"] = str(ai_model.get("story_model") or DEFAULT_GLOBAL_SETTINGS["ai_model"]["story_model"]).strip()
     ai_model["image_model"] = str(ai_model.get("image_model") or DEFAULT_GLOBAL_SETTINGS["ai_model"]["image_model"]).strip()
     ai_model["video_model"] = str(ai_model.get("video_model") or DEFAULT_GLOBAL_SETTINGS["ai_model"]["video_model"]).strip()
+    ai_model["text_base_url"] = str(ai_model.get("text_base_url") or "").strip().rstrip("/")
     merged["ai_model"] = ai_model
 
     default_params_src = merged.get("default_params")
@@ -102,12 +109,33 @@ def _normalize_global_settings(global_settings: Optional[dict]) -> dict:
     for key, default_value in DEFAULT_GLOBAL_SETTINGS["api_keys"].items():
         val = api_keys.get(key, default_value)
         api_keys[key] = str(val or "")
-    # 兼容：补齐统一字段映射
-    if not api_keys.get("text") and api_keys.get("deepseek"):
-        api_keys["text"] = api_keys["deepseek"]
+    # 兼容：补齐统一字段映射（text 取第一个有值的文字 provider key）
+    if not api_keys.get("text"):
+        for _pk in ("deepseek", "openai", "anthropic", "claude", "gemini", "doubao"):
+            if api_keys.get(_pk):
+                api_keys["text"] = api_keys[_pk]
+                break
     if not api_keys.get("video") and api_keys.get("seedance"):
         api_keys["video"] = api_keys["seedance"]
     merged["api_keys"] = api_keys
+
+    knowledge_bridge = merged.get("knowledge_bridge")
+    if not isinstance(knowledge_bridge, dict):
+        knowledge_bridge = {}
+    normalized_bridge = dict(DEFAULT_KNOWLEDGE_BRIDGE)
+    normalized_bridge["enabled"] = bool(knowledge_bridge.get("enabled", DEFAULT_KNOWLEDGE_BRIDGE["enabled"]))
+    normalized_bridge["base_url"] = str(knowledge_bridge.get("base_url") or DEFAULT_KNOWLEDGE_BRIDGE["base_url"]).strip().rstrip("/")
+    for key in ("timeout_ms", "top_k_image", "top_k_video"):
+        try:
+            normalized_bridge[key] = int(knowledge_bridge.get(key, DEFAULT_KNOWLEDGE_BRIDGE[key]))
+        except Exception:
+            normalized_bridge[key] = DEFAULT_KNOWLEDGE_BRIDGE[key]
+    normalized_bridge["timeout_ms"] = min(max(normalized_bridge["timeout_ms"], 1000), 60000)
+    normalized_bridge["top_k_image"] = min(max(normalized_bridge["top_k_image"], 1), 10)
+    normalized_bridge["top_k_video"] = min(max(normalized_bridge["top_k_video"], 1), 10)
+    scope_mode = str(knowledge_bridge.get("project_scope_mode") or DEFAULT_KNOWLEDGE_BRIDGE["project_scope_mode"]).strip().lower()
+    normalized_bridge["project_scope_mode"] = scope_mode if scope_mode in {"shared", "project"} else DEFAULT_KNOWLEDGE_BRIDGE["project_scope_mode"]
+    merged["knowledge_bridge"] = normalized_bridge
     return merged
 
 
@@ -127,6 +155,9 @@ def _validate_global_settings_payload(payload: dict) -> tuple[bool, str]:
     api_keys = payload.get("api_keys")
     if api_keys is not None and not isinstance(api_keys, dict):
         return False, "api_keys 必须是对象"
+    knowledge_bridge = payload.get("knowledge_bridge")
+    if knowledge_bridge is not None and not isinstance(knowledge_bridge, dict):
+        return False, "knowledge_bridge 必须是对象"
 
     if isinstance(default_params, dict):
         if "output_quality" in default_params:
@@ -148,6 +179,27 @@ def _validate_global_settings_payload(payload: dict) -> tuple[bool, str]:
             aspect = str(default_params.get("aspect_ratio") or "").strip()
             if aspect not in {"16:9", "9:16", "16：9", "9：16", "16 / 9", "9 / 16"}:
                 return False, "aspect_ratio 仅支持 16:9 或 9:16"
+
+    if isinstance(knowledge_bridge, dict):
+        if "timeout_ms" in knowledge_bridge:
+            try:
+                timeout_ms = int(knowledge_bridge.get("timeout_ms"))
+            except Exception:
+                return False, "knowledge_bridge.timeout_ms 必须是整数"
+            if timeout_ms < 1000 or timeout_ms > 60000:
+                return False, "knowledge_bridge.timeout_ms 仅支持 1000 - 60000"
+        for field in ("top_k_image", "top_k_video"):
+            if field in knowledge_bridge:
+                try:
+                    top_k = int(knowledge_bridge.get(field))
+                except Exception:
+                    return False, f"knowledge_bridge.{field} 必须是整数"
+                if top_k < 1 or top_k > 10:
+                    return False, f"knowledge_bridge.{field} 仅支持 1 - 10"
+        if "project_scope_mode" in knowledge_bridge:
+            scope_mode = str(knowledge_bridge.get("project_scope_mode") or "").strip().lower()
+            if scope_mode not in {"shared", "project"}:
+                return False, "knowledge_bridge.project_scope_mode 仅支持 shared / project"
 
     return True, ""
 
@@ -228,7 +280,15 @@ def _compute_workflow_status(project_data: dict) -> dict:
     has_storyboard = False
     if isinstance(storyboard, dict):
         frames = storyboard.get("frames")
+        chapters = storyboard.get("chapters")
         has_storyboard = bool(isinstance(frames, list) and len(frames) > 0)
+        if not has_storyboard and isinstance(chapters, list):
+            has_storyboard = any(
+                isinstance(ch, dict)
+                and isinstance(ch.get("frames"), list)
+                and len(ch.get("frames") or []) > 0
+                for ch in chapters
+            )
     else:
         has_storyboard = bool(storyboard)
 

@@ -25,6 +25,7 @@ function AssetTargetStudioPage({
 
   const [generatingText, setGeneratingText] = useState(false);
   const [generatingImage, setGeneratingImage] = useState(false);
+  const genAbortRef = useRef(null);
 
   const [slotTextImage, setSlotTextImage] = useState(null);
   const [slotUploadA, setSlotUploadA] = useState(null);
@@ -42,6 +43,16 @@ function AssetTargetStudioPage({
   const [continueLoading, setContinueLoading] = useState({});
   const [lockingAssetId, setLockingAssetId] = useState('');
   const [deletingAssetId, setDeletingAssetId] = useState('');
+  const [lightboxUrl, setLightboxUrl] = useState('');
+  const [importingExternal, setImportingExternal] = useState(false);
+
+  const [imgTplList, setImgTplList] = useState([]);
+  const [imgTplSelected, setImgTplSelected] = useState('');
+  const [imgTplEditing, setImgTplEditing] = useState(null);
+  const [imgTplSaving, setImgTplSaving] = useState(false);
+  const [imgTplNewName, setImgTplNewName] = useState('');
+  const [imgTplPanelOpen, setImgTplPanelOpen] = useState(false);
+  const BUILTIN_TPL_NAMES = ['3D次世代写实', '2D日系动漫', '半写实游戏立绘', '水墨古风'];
 
   const isScene = target?.category === 'scenes';
   const category = isScene ? 'scenes' : 'characters';
@@ -55,7 +66,7 @@ function AssetTargetStudioPage({
     : [];
 
   const fixedAssetType = isScene ? 'M' : 'R';
-  const fixedBatchSize = 4;
+  const fixedBatchSize = 1;
 
   const storyboardFrames = Array.isArray(project?.storyboard?.frames) ? project.storyboard.frames : [];
 
@@ -157,6 +168,7 @@ function AssetTargetStudioPage({
     sessions.forEach((sess) => {
       const results = Array.isArray(sess?.results) ? sess.results : [];
       results.forEach((result) => {
+        if (result?.status === 'rejected') return;
         if (!resultMatchesGoal(sess, result)) return;
         rows.push({
           session_id: sess.session_id,
@@ -204,10 +216,15 @@ function AssetTargetStudioPage({
       basePrompt = String(row?.views?.front || row?.views?.side || row?.views?.back || '').trim();
     }
     setPromptText(basePrompt || '');
-    setImgPromptText(basePrompt || '');
+    setImgPromptText('');
   }, [targetId, isScene, project?.assets, goalId]);
 
   useEffect(() => {
+    // 切换目标时中止正在进行的生成请求
+    if (genAbortRef.current) { genAbortRef.current.abort(); genAbortRef.current = null; }
+    setGeneratingText(false);
+    setGeneratingImage(false);
+
     setImageWorkflowType('img2img');
     setTextAiAsk('');
     setTextAiSuggestedPrompt('');
@@ -224,7 +241,15 @@ function AssetTargetStudioPage({
 
   useEffect(() => {
     loadAssetLibrary();
+    loadImgTplList();
   }, [project?.id, targetId, goalId]);
+
+  useEffect(() => {
+    if (!project?.id) return;
+    fetch(`${API}/api/settings/${project.id}`)
+      .then(r => r.json()).catch(() => ({}))
+      .then(data => { if (data.image_prompt_template) setImgTplSelected(data.image_prompt_template); });
+  }, [project?.id]);
 
   useEffect(() => {
     if (selectedTextResultKey && !selectedTextRow) setSelectedTextResultKey('');
@@ -233,6 +258,80 @@ function AssetTargetStudioPage({
   useEffect(() => {
     if (selectedImageResultKey && !selectedImageRow) setSelectedImageResultKey('');
   }, [selectedImageResultKey, selectedImageRow]);
+
+  async function loadImgTplList() {
+    try {
+      const res = await fetch(`${API}/api/image-prompt-templates`);
+      const data = await res.json().catch(() => ({}));
+      setImgTplList(data.templates || []);
+    } catch (_) {}
+  }
+
+  async function applyTplToProject(name) {
+    if (!project?.id) return;
+    try {
+      const res = await fetch(`${API}/api/settings/${project.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_prompt_template: name }),
+      });
+      if (!res.ok) throw new Error('保存失败');
+      setImgTplSelected(name);
+      toast(`已切换模板：${name}`, 'success');
+    } catch (e) {
+      toast(`切换失败：${e.message}`, 'error');
+    }
+  }
+
+  async function saveImgTpl() {
+    if (!imgTplEditing?.name) return;
+    setImgTplSaving(true);
+    try {
+      const res = await fetch(`${API}/api/image-prompt-templates/${encodeURIComponent(imgTplEditing.name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(imgTplEditing),
+      });
+      if (!res.ok) throw new Error('保存失败');
+      await loadImgTplList();
+      toast('模板已保存', 'success');
+    } catch (e) {
+      toast(`保存失败：${e.message}`, 'error');
+    }
+    setImgTplSaving(false);
+  }
+
+  async function createImgTpl() {
+    const name = imgTplNewName.trim();
+    if (!name) return;
+    setImgTplSaving(true);
+    try {
+      const res = await fetch(`${API}/api/image-prompt-templates`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, style_quality: '', image_form: '', extra_notes: '' }),
+      });
+      if (!res.ok) throw new Error('创建失败');
+      await loadImgTplList();
+      setImgTplNewName('');
+      toast(`已创建模板：${name}`, 'success');
+    } catch (e) {
+      toast(`创建失败：${e.message}`, 'error');
+    }
+    setImgTplSaving(false);
+  }
+
+  async function deleteImgTpl(name) {
+    if (!window.confirm(`确认删除模板「${name}」？`)) return;
+    try {
+      await fetch(`${API}/api/image-prompt-templates/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      if (imgTplEditing?.name === name) setImgTplEditing(null);
+      await loadImgTplList();
+      toast('已删除', 'success');
+    } catch (e) {
+      toast(`删除失败：${e.message}`, 'error');
+    }
+  }
 
   async function loadAssetLibrary() {
     if (!project?.id) return;
@@ -431,6 +530,12 @@ function AssetTargetStudioPage({
     if (!targetId) return toast('缺少目标', 'error');
     if (!String(basePrompt || '').trim()) return toast('请填写提示词', 'error');
 
+    // 创建 AbortController 并记录当前目标 ID，用于后续校验
+    const controller = new AbortController();
+    if (genAbortRef.current) genAbortRef.current.abort();
+    genAbortRef.current = controller;
+    const genTargetIdAtStart = targetId;
+
     setter(true);
     try {
       const refs = buildRefImagesForRecipe(workflowType);
@@ -443,6 +548,7 @@ function AssetTargetStudioPage({
       ].filter(Boolean).join('; ');
 
       const res = await fetch(`${API}/api/assets/generate`, {
+        signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -468,13 +574,17 @@ function AssetTargetStudioPage({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || '生成失败');
 
+      // 检查目标是否已切换，已切换则跳过后续操作
+      if (controller.signal.aborted || targetId !== genTargetIdAtStart) return;
+
       await loadAssetLibrary();
       onUpdated && onUpdated();
       toast(`已生成 ${(data.results || []).length || 0} 张候选图`, 'success');
     } catch (e) {
+      if (e.name === 'AbortError' || controller.signal.aborted || targetId !== genTargetIdAtStart) return;
       toast(`生成失败：${e.message || e}`, 'error');
     }
-    setter(false);
+    if (!controller.signal.aborted) setter(false);
   }
 
   async function generateTextImages() {
@@ -509,7 +619,7 @@ function AssetTargetStudioPage({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || '更新状态失败');
       await loadAssetLibrary();
-      onUpdated && onUpdated();
+      if (status !== 'rejected') onUpdated && onUpdated();
       if (status === 'approved') toast('已入资产库，并绑定当前分镜目标', 'success');
       else if (status === 'rejected') toast('已删除/淘汰', 'success');
       else toast('状态已更新', 'success');
@@ -603,6 +713,75 @@ function AssetTargetStudioPage({
     setDeletingAssetId('');
   }
 
+  async function importSlotToLibrary(slotKey) {
+    const slot = slotKey === 'A' ? slotUploadA : slotUploadB;
+    if (!slot?.url || !project?.id || !targetId) return;
+    setImportingExternal(true);
+    try {
+      // 如果是本地上传的临时 ref URL，需要重新上传到资产库
+      // 如果已经是资产库 URL（/images/...），直接调用 upload 接口复制入库
+      const res = await fetch(`${API}/api/assets/import-from-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: project.id,
+          entity_id: targetId,
+          asset_type: fixedAssetType,
+          outfit_label: normalizedRequiredLook || '',
+          source: 'slot_import',
+          source_note: `从槽位${slotKey}导入：${slot.label || slot.url}`,
+          url: slot.url,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '入库失败');
+      await loadAssetLibrary();
+      onUpdated && onUpdated();
+      toast(`槽位${slotKey}图片已入库`, 'success');
+    } catch (e) {
+      toast(`入库失败：${e.message || e}`, 'error');
+    }
+    setImportingExternal(false);
+  }
+
+  async function importExternalImage() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = true;
+    input.onchange = async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length || !project?.id || !targetId) return;
+      setImportingExternal(true);
+      let successCount = 0;
+      for (const file of files) {
+        try {
+          const formData = new FormData();
+          formData.append('file', file);
+          formData.append('project_id', project.id);
+          formData.append('entity_id', targetId);
+          formData.append('asset_type', fixedAssetType);
+          formData.append('outfit_label', normalizedRequiredLook || '');
+          formData.append('source', 'external_upload');
+          formData.append('source_note', `手动导入：${file.name}`);
+          const res = await fetch(`${API}/api/assets/upload`, { method: 'POST', body: formData });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || '上传失败');
+          successCount++;
+        } catch (err) {
+          toast(`${file.name} 上传失败：${err.message || err}`, 'error');
+        }
+      }
+      if (successCount > 0) {
+        await loadAssetLibrary();
+        onUpdated && onUpdated();
+        toast(`已导入 ${successCount} 张图片到资产库`, 'success');
+      }
+      setImportingExternal(false);
+    };
+    input.click();
+  }
+
   async function approveSelected(mode) {
     const row = mode === 'text' ? selectedTextRow : selectedImageRow;
     if (!row) return toast('请先选中一张结果图', 'error');
@@ -628,31 +807,6 @@ function AssetTargetStudioPage({
     putResultAsTextBase(row);
   }
 
-  function renderResultCards(rows, mode, selectedKey, setSelectedKey) {
-    if (!rows.length) {
-      return <div className="slot-empty" style={{gridColumn:'1 / -1'}}>暂无结果</div>;
-    }
-    return rows.slice(0, 24).map((row) => {
-      const result = row.result || {};
-      const key = rowResultKey(row);
-      const assetUrl = normalizeAssetUrl(result.url || '');
-      const status = String(result.status || 'draft');
-      const isSelected = key === selectedKey;
-      return (
-        <div
-          className={`studio-result-card studio-result-card-selectable ${isSelected ? 'is-selected' : ''}`}
-          key={key}
-          onClick={() => setSelectedKey(key)}
-        >
-          {assetUrl ? <img src={assetUrl} alt={result.asset_id || result.id} className="studio-result-image" /> : <div className="slot-empty">失败/无图</div>}
-          <div className="studio-result-meta">
-            <div className="studio-result-id">{result.asset_id || result.id}</div>
-            <div style={{fontSize:'11px', color:'var(--muted)'}}>状态：{status} · {mode === 'text' ? '文生图' : '图生图'}</div>
-          </div>
-        </div>
-      );
-    });
-  }
 
   if (!targetId) {
     return (
@@ -674,6 +828,11 @@ function AssetTargetStudioPage({
 
   return (
     <div>
+      {lightboxUrl && (
+        <div onClick={() => setLightboxUrl('')} onKeyDown={(e) => e.key === 'Escape' && setLightboxUrl('')} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.85)',zIndex:9999,display:'flex',alignItems:'center',justifyContent:'center',cursor:'zoom-out'}} tabIndex={0}>
+          <img src={lightboxUrl} alt="大图预览" style={{maxWidth:'90vw',maxHeight:'90vh',objectFit:'contain',borderRadius:'8px',boxShadow:'0 8px 40px rgba(0,0,0,0.6)'}} onClick={(e) => e.stopPropagation()} />
+        </div>
+      )}
       <AssetSelectorModal
         isOpen={!!assetPickerSlot}
         title={assetPickerSlot ? `从资产库选择图片（槽位${assetPickerSlot}）` : '从资产库选择图片'}
@@ -704,25 +863,11 @@ function AssetTargetStudioPage({
         }}
       />
 
-      {uploadSourceSlot && (
-        <div className="modal-overlay" onClick={() => setUploadSourceSlot('')}>
-          <div className="modal" style={{maxWidth:'420px'}} onClick={e => e.stopPropagation()}>
-            <div className="modal-head">选择图片来源（槽位{uploadSourceSlot}）</div>
-            <div className="modal-body">
-              <div style={{fontSize:'13px', color:'var(--muted)', marginBottom:'10px'}}>
-                你可以从本地上传，或者从资产库中选择已有图片。
-              </div>
-              <div style={{display:'grid', gap:'8px'}}>
-                <button className="btn btn-ghost" onClick={() => chooseUploadSource('local')}>本地图片</button>
-                <button className="btn btn-ghost" onClick={() => chooseUploadSource('library')}>资产库图片</button>
-              </div>
-            </div>
-            <div className="modal-foot">
-              <button className="btn btn-primary" onClick={() => setUploadSourceSlot('')}>取消</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <TargetUploadSourcePicker
+        slot={uploadSourceSlot}
+        onClose={() => setUploadSourceSlot('')}
+        onChooseSource={(type) => chooseUploadSource(type)}
+      />
 
       <div className="section-header">
         <h2>🧪 目标创作页</h2>
@@ -731,26 +876,82 @@ function AssetTargetStudioPage({
       </div>
 
       <div className="card target-studio-brief">
-        <div className="target-studio-brief-row target-studio-brief-main">
-          <div>目标创作页</div>
-          <div>{isScene ? `场景*${targetName}` : `角色*${targetName}`}</div>
-        </div>
-        <div className="target-studio-brief-row">
-          {isScene ? `场景*${targetName}` : `角色*${targetName}`} 分镜 {frameLabelText}
-          {'  （不同分镜可用相同素材，已按目标归并）'}
-        </div>
-        <div className="target-studio-brief-row target-studio-brief-lock">
-          形象提醒（只读）：<strong>{lookCueLine}</strong>
-        </div>
-        <div className="target-studio-brief-row" style={{fontSize:'12px', color:'var(--muted)'}}>
-          系统目标标签：{requiredLook}
-          {'  ｜  '}章节：{chapterLabels.length ? chapterLabels.join('、') : '未关联'}
-          {'  ｜  '}当前锁定：{currentLockValue || '未锁定'}
-        </div>
-        <div className="target-studio-brief-actions">
-          <button className="btn btn-ghost btn-sm" onClick={onOpenApiSettings}>API 配置中心</button>
-          <button className="btn btn-ghost btn-sm" onClick={loadAssetLibrary} disabled={loadingLibrary}>{loadingLibrary ? '⏳ 刷新中...' : '刷新资产数据'}</button>
-          <button className="btn btn-primary btn-sm" onClick={onBack}>返回目标看板</button>
+        <div style={{display:'flex', gap:'0', alignItems:'stretch'}}>
+          <div style={{flex:1, minWidth:0}}>
+            <div className="target-studio-brief-row target-studio-brief-main">
+              <div>目标创作页</div>
+              <div>{isScene ? `场景*${targetName}` : `角色*${targetName}`}</div>
+            </div>
+            <div className="target-studio-brief-row">
+              {isScene ? `场景*${targetName}` : `角色*${targetName}`} 分镜 {frameLabelText}
+              {'  （不同分镜可用相同素材，已按目标归并）'}
+            </div>
+            <div className="target-studio-brief-row target-studio-brief-lock">
+              形象提醒（只读）：<strong>{lookCueLine}</strong>
+            </div>
+            <div className="target-studio-brief-row" style={{fontSize:'12px', color:'var(--muted)'}}>
+              系统目标标签：{requiredLook}
+              {'  ｜  '}章节：{chapterLabels.length ? chapterLabels.join('、') : '未关联'}
+              {'  ｜  '}当前锁定：{currentLockValue || '未锁定'}
+            </div>
+            <div className="target-studio-brief-actions">
+              <button className="btn btn-ghost btn-sm" onClick={loadAssetLibrary} disabled={loadingLibrary}>{loadingLibrary ? '⏳ 刷新中...' : '刷新资产数据'}</button>
+              <button className="btn btn-primary btn-sm" onClick={onBack}>返回目标看板</button>
+            </div>
+          </div>
+          {/* 右侧：提示词模版面板 */}
+          {imgTplList.length > 0 && (
+            <div className="target-studio-tpl-panel">
+              <div className="target-studio-tpl-header">
+                <span>提示词模板</span>
+                <button className="btn btn-ghost btn-xs" onClick={() => setImgTplPanelOpen(v => !v)} title="编辑/新建模板">
+                  {imgTplPanelOpen ? '收起' : '✏️ 管理'}
+                </button>
+              </div>
+              <div style={{display:'flex', gap:'5px', flexWrap:'wrap', marginBottom: imgTplPanelOpen ? '8px' : 0}}>
+                {imgTplList.map(tpl => (
+                  <div key={tpl.name} style={{display:'flex', alignItems:'center', gap:'2px'}}>
+                    <button
+                      className={`btn btn-xs ${imgTplSelected === tpl.name ? 'btn-primary' : 'btn-ghost'}`}
+                      style={{fontSize:'12px'}}
+                      onClick={() => applyTplToProject(tpl.name)}
+                    >
+                      {tpl.name}{imgTplSelected === tpl.name ? ' ✓' : ''}
+                    </button>
+                    {imgTplPanelOpen && (
+                      <button className="btn btn-ghost btn-xs" style={{padding:'2px 5px', fontSize:'11px'}} onClick={() => setImgTplEditing({...tpl})} title="编辑">✏️</button>
+                    )}
+                    {imgTplPanelOpen && !BUILTIN_TPL_NAMES.includes(tpl.name) && (
+                      <button className="btn btn-ghost btn-xs" style={{padding:'2px 5px', fontSize:'11px', color:'var(--color-error,#f44336)'}} onClick={() => deleteImgTpl(tpl.name)} title="删除">✕</button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {imgTplPanelOpen && (
+                <>
+                  {imgTplEditing && (
+                    <div style={{border:'1px solid var(--border-color,#333)', borderRadius:'6px', padding:'10px', marginBottom:'8px', background:'var(--paper2)'}}>
+                      <div style={{fontWeight:'600', fontSize:'12px', marginBottom:'8px'}}>编辑：{imgTplEditing.name}</div>
+                      <div className="vp-label">画风质感</div>
+                      <textarea rows={2} value={imgTplEditing.style_quality || ''} onChange={e => setImgTplEditing(p => ({...p, style_quality: e.target.value}))} style={{width:'100%', marginBottom:'6px', fontSize:'11px'}} placeholder="如：3D次世代渲染，超写实皮肤" />
+                      <div className="vp-label">图片形式</div>
+                      <textarea rows={2} value={imgTplEditing.image_form || ''} onChange={e => setImgTplEditing(p => ({...p, image_form: e.target.value}))} style={{width:'100%', marginBottom:'6px', fontSize:'11px'}} placeholder="如：角色设定图，四视图排版" />
+                      <div className="vp-label">补充要求</div>
+                      <textarea rows={2} value={imgTplEditing.extra_notes || ''} onChange={e => setImgTplEditing(p => ({...p, extra_notes: e.target.value}))} style={{width:'100%', marginBottom:'8px', fontSize:'11px'}} placeholder="如：纯白背景，正面站姿" />
+                      <div style={{display:'flex', gap:'6px'}}>
+                        <button className="btn btn-primary btn-xs" onClick={saveImgTpl} disabled={imgTplSaving}>{imgTplSaving ? '保存中...' : '保存'}</button>
+                        <button className="btn btn-ghost btn-xs" onClick={() => setImgTplEditing(null)}>取消</button>
+                      </div>
+                    </div>
+                  )}
+                  <div style={{display:'flex', gap:'6px', alignItems:'center'}}>
+                    <input value={imgTplNewName} onChange={e => setImgTplNewName(e.target.value)} placeholder="新模板名称" style={{flex:1, fontSize:'11px', padding:'3px 6px'}} />
+                    <button className="btn btn-ghost btn-xs" onClick={createImgTpl} disabled={imgTplSaving}>+ 新建</button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -788,11 +989,11 @@ function AssetTargetStudioPage({
                 )}
               </div>
               <div className="target-studio-block-foot">
+                <button className="btn btn-ghost" onClick={() => askPromptAssistant('text')} disabled={textAiLoading}>
+                  {textAiLoading ? '⏳ 生成中...' : '生成提示词'}
+                </button>
                 <button className="btn btn-ghost" onClick={generateTextImages} disabled={generatingText || !imgApiKey}>
                   {generatingText ? '⏳ 重新生成中...' : '重新生成'}
-                </button>
-                <button className="btn btn-ghost" onClick={() => askPromptAssistant('text')} disabled={textAiLoading}>
-                  {textAiLoading ? '⏳ 对话中...' : '对话修改'}
                 </button>
                 <button className="btn btn-ghost" onClick={() => {
                   if (!textAiSuggestedPrompt) return toast('没有可采用的建议', 'error');
@@ -816,7 +1017,13 @@ function AssetTargetStudioPage({
               </div>
               <div className="target-studio-block-body studio-scroll-body">
                 <div className="studio-results-grid">
-                  {renderResultCards(textResultRows, 'text', selectedTextResultKey, setSelectedTextResultKey)}
+                  <TargetResultCards
+                    rows={textResultRows}
+                    mode="text"
+                    selectedKey={selectedTextResultKey}
+                    onSelect={setSelectedTextResultKey}
+                    onLightbox={setLightboxUrl}
+                  />
                 </div>
               </div>
               <div className="target-studio-block-foot">
@@ -848,7 +1055,9 @@ function AssetTargetStudioPage({
                 </div>
               </div>
               <div className="target-studio-block-foot">
-                <button className="btn btn-ghost" disabled>放入资产库（已放入）</button>
+                <button className="btn btn-ghost" disabled={!slotUploadA || importingExternal} onClick={() => importSlotToLibrary('A')}>
+                  {importingExternal ? '入库中...' : '放入资产库'}
+                </button>
                 <button className="btn btn-ghost" onClick={() => clearSlot('A')} disabled={!slotUploadA}>删除</button>
                 <button className="btn btn-ghost" onClick={() => applySelectedResultToSlot('A')}>引用（已选中图生图）</button>
               </div>
@@ -870,7 +1079,9 @@ function AssetTargetStudioPage({
                 </div>
               </div>
               <div className="target-studio-block-foot">
-                <button className="btn btn-ghost" disabled>放入资产库（已放入）</button>
+                <button className="btn btn-ghost" disabled={!slotUploadB || importingExternal} onClick={() => importSlotToLibrary('B')}>
+                  {importingExternal ? '入库中...' : '放入资产库'}
+                </button>
                 <button className="btn btn-ghost" onClick={() => clearSlot('B')} disabled={!slotUploadB}>删除</button>
                 <button className="btn btn-ghost" onClick={() => applySelectedResultToSlot('B')}>引用（已选中图生图）</button>
               </div>
@@ -892,7 +1103,7 @@ function AssetTargetStudioPage({
                   value={imgPromptText}
                   onChange={e => setImgPromptText(e.target.value)}
                   rows={10}
-                  placeholder="输入图生图提示词"
+                  placeholder="例如：保持槽位A人脸和身材不变，换成槽位B中的服装"
                   style={{width:'100%', resize:'vertical', lineHeight:'1.6'}}
                 />
 
@@ -910,14 +1121,14 @@ function AssetTargetStudioPage({
               </div>
               <div className="target-studio-block-foot">
                 <button className="btn btn-ghost" onClick={() => askPromptAssistant('image')} disabled={imageAiLoading}>
-                  {imageAiLoading ? '⏳ 生成提示词中...' : '生成提示词'}
+                  {imageAiLoading ? '⏳ 对话中...' : '对话修改'}
                 </button>
                 <button className="btn btn-ghost" onClick={() => {
                   if (!imageAiSuggestedPrompt) return toast('没有可采用的建议', 'error');
                   setImgPromptText(imageAiSuggestedPrompt);
                   toast('已采用 AI 建议', 'success');
                 }}>
-                  对话修改
+                  采用建议
                 </button>
               </div>
             </div>
@@ -934,7 +1145,13 @@ function AssetTargetStudioPage({
               </div>
               <div className="target-studio-block-body studio-scroll-body">
                 <div className="studio-results-grid">
-                  {renderResultCards(imageResultRows, 'image', selectedImageResultKey, setSelectedImageResultKey)}
+                  <TargetResultCards
+                    rows={imageResultRows}
+                    mode="image"
+                    selectedKey={selectedImageResultKey}
+                    onSelect={setSelectedImageResultKey}
+                    onLightbox={setLightboxUrl}
+                  />
                 </div>
               </div>
               <div className="target-studio-block-foot">
@@ -953,44 +1170,17 @@ function AssetTargetStudioPage({
         </div>
       </div>
 
-      <div className="card" style={{marginTop:'12px'}}>
-        <div className="card-header">当前目标资产库（仅本目标分镜/形象）</div>
-        <div className="card-body">
-          <div style={{fontSize:'11px', color:'var(--muted)', marginBottom:'8px'}}>
-            这里是已经放入资产库的图片，可继续锁定分镜引用或删除。
-          </div>
-          <div className="studio-assets-grid">
-            {approvedAssets.map((asset) => {
-              const assetUrl = normalizeAssetUrl(asset.url || '');
-              const aid = String(asset.asset_id || '');
-              const usedInFrames = Array.isArray(asset?.used_in_frames) ? asset.used_in_frames : [];
-              return (
-                <div className="studio-asset-card" key={aid || asset.url}>
-                  {assetUrl ? <img src={assetUrl} alt={aid} className="studio-asset-image" /> : <div className="slot-empty">无图</div>}
-                  <div className="studio-asset-meta">
-                    <div className="studio-asset-id">{aid}</div>
-                    <div style={{fontSize:'11px', color:'var(--muted)'}}>{formatApprovedAssetLabel(asset)}</div>
-                    <div style={{fontSize:'11px', color:'var(--muted)'}}>
-                      绑定分镜：{usedInFrames.length ? usedInFrames.join('、') : '未绑定'}
-                    </div>
-                  </div>
-                  <div className="studio-asset-actions">
-                    <button className="btn btn-ghost btn-sm" disabled={lockingAssetId === aid} onClick={() => lockApprovedAsset(aid)}>
-                      {lockingAssetId === aid ? '锁定中...' : '锁定分镜引用'}
-                    </button>
-                    <button className="btn btn-ghost btn-sm" disabled={deletingAssetId === aid} onClick={() => deleteApprovedAsset(aid)}>
-                      {deletingAssetId === aid ? '删除中...' : '删除资产'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-            {!approvedAssets.length && (
-              <div className="slot-empty" style={{gridColumn:'1 / -1'}}>该目标还没有入库素材。</div>
-            )}
-          </div>
-        </div>
-      </div>
+      <TargetApprovedAssetsGrid
+        assets={approvedAssets}
+        lightboxUrl={lightboxUrl}
+        onLightbox={setLightboxUrl}
+        onLock={lockApprovedAsset}
+        onDelete={deleteApprovedAsset}
+        lockingId={lockingAssetId}
+        deletingId={deletingAssetId}
+        onImportExternal={importExternalImage}
+        importingExternal={importingExternal}
+      />
     </div>
   );
 }

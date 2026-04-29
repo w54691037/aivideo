@@ -10,6 +10,9 @@ function resolveApiBase() {
       if (saved) return saved;
     }
   } catch (_) {}
+  if (typeof window !== 'undefined' && window.location) {
+    return window.location.origin;
+  }
   return 'http://localhost:8000';
 }
 
@@ -28,6 +31,21 @@ const DEFAULT_VIDEO_MODEL_OPTIONS = [
   }
 ];
 
+const VIDEO_PROVIDERS = [
+  { value: 'generic',     label: '中转 API（Grok Video）',     type: 'proxy' },
+  { value: 'seedance2.0', label: 'Seedance 2.0',               type: 'direct' },
+  { value: 'wan2.2',      label: 'Wan 2.2',                    type: 'direct' },
+  { value: 'ltx2.3',      label: 'LTX 2.3（自建）',            type: 'direct' },
+  { value: 'volcengine',  label: '小云雀（即梦AI Agent 2.0）', type: 'volcengine' },
+];
+
+const VIDEO_PROVIDER_DEFAULTS = {
+  volcengine: {
+    endpoint: 'https://visual.volcengineapi.com',
+    modelId: 'pippit_iv2v_v20_cvtob_with_vinput',
+  },
+};
+
 const DEFAULT_OUTPUT_ASPECT_OPTIONS = [
   {
     value: '16:9',
@@ -44,9 +62,6 @@ const DEFAULT_OUTPUT_ASPECT_OPTIONS = [
     promptLine: '统一竖屏构图，画幅固定为9:16（1080x1920）'
   }
 ];
-let VIDEO_MODEL_OPTIONS = [...DEFAULT_VIDEO_MODEL_OPTIONS];
-let OUTPUT_ASPECT_OPTIONS = [...DEFAULT_OUTPUT_ASPECT_OPTIONS];
-
 function normalizeOutputAspect(value) {
   const v = String(value || '').trim();
   if (v === '9:16' || v === '9：16' || v === '9 / 16') return '9:16';
@@ -55,7 +70,7 @@ function normalizeOutputAspect(value) {
 
 function getAspectMeta(value) {
   const normalized = normalizeOutputAspect(value);
-  return OUTPUT_ASPECT_OPTIONS.find(x => x.value === normalized) || OUTPUT_ASPECT_OPTIONS[0];
+  return DEFAULT_OUTPUT_ASPECT_OPTIONS.find(x => x.value === normalized) || DEFAULT_OUTPUT_ASPECT_OPTIONS[0];
 }
 
 function getAspectRatioStyle(value) {
@@ -80,7 +95,7 @@ function mapVideoModelOptions(videoModels) {
 function mapAspectOptions(aspects) {
   if (!Array.isArray(aspects) || aspects.length === 0) return [...DEFAULT_OUTPUT_ASPECT_OPTIONS];
   const mapped = aspects.map(item => {
-    const value = normalizeOutputAspect(item?.value || item?.id || item?.aspect || '16:9');
+    const value = normalizeOutputAspect(item?.value || item?.key || item?.id || item?.aspect || '16:9');
     const label = item?.label || (value === '9:16' ? '9:16 竖屏' : '16:9 横屏');
     const resolution = item?.resolution || (value === '9:16' ? '1080x1920' : '1920x1080');
     const wanResolution = item?.wan_resolution || '1080P';

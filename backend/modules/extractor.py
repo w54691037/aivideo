@@ -12,6 +12,7 @@ class Character(BaseModel):
     appearance: str
     personality: str
     first_appears: str
+    chapter_indices: List[int] = Field(default_factory=list)  # 出现的章节序号列表
 
 class Scene(BaseModel):
     id: str
@@ -20,6 +21,7 @@ class Scene(BaseModel):
     description: str
     mood: str
     appears_in: List[str]
+    chapter_indices: List[int] = Field(default_factory=list)  # 出现的章节序号列表
 
 class ExtractAssetsOutput(BaseModel):
     characters: List[Character]
@@ -64,7 +66,8 @@ EXTRACT_PROMPT = """从以下漫画剧本中提取所有角色和场景信息：
       "role": "主角/配角/反派等",
       "appearance": "外貌详细描述：年龄、身高、发型发色、眼睛、服装风格等",
       "personality": "性格描述",
-      "first_appears": "首次出现章节"
+      "first_appears": "首次出现章节",
+      "chapter_indices": [出现的章节序号列表，整数数组，如 [1, 2, 5]]
     }}
   ],
   "scenes": [
@@ -74,7 +77,8 @@ EXTRACT_PROMPT = """从以下漫画剧本中提取所有角色和场景信息：
       "type": "室内/室外/自然/城市等",
       "description": "场景详细描述：环境、氛围、时代背景、重要细节",
       "mood": "整体氛围：神秘/热血/温馨/压抑等",
-      "appears_in": ["出现的章节标题列表"]
+      "appears_in": ["出现的章节标题列表"],
+      "chapter_indices": [出现的章节序号列表，整数数组，如 [1, 3]]
     }}
   ]
 }}"""
@@ -98,13 +102,13 @@ INCREMENT_EXTRACT_PROMPT = """以下是漫画剧本的新章节内容，请提�
 
 # 修复问题12：移除 format() 中多余的 provider/model_name 参数
 # 这两个参数不是 EXTRACT_PROMPT 模板中的占位符，会导致 KeyError
-async def extract_assets(story_text: str, api_key: str, provider: str = None, model_name: str = None) -> dict:
-    prompt = EXTRACT_PROMPT.format(story_text=story_text)
+async def extract_assets(story_text: str, api_key: str, provider: str = None, model_name: str = None, base_url: str = None) -> dict:
+    prompt = EXTRACT_PROMPT.format(story_text=story_text[:12000])
     try:
         structured = await chat_structured(
             api_key, EXTRACT_SYSTEM, prompt,
             response_model=ExtractAssetsOutput,
-            max_tokens=4000, provider=provider, model_name=model_name,
+            max_tokens=8000, provider=provider, model_name=model_name, base_url=base_url,
         )
         return structured.model_dump()
     except Exception as e:
@@ -112,11 +116,11 @@ async def extract_assets(story_text: str, api_key: str, provider: str = None, mo
         import logging
         logger = logging.getLogger(__name__)
         logger.warning(f"结构化提取失败，回退到普通解析: {e}")
-        text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=4000, provider=provider, model_name=model_name)
+        text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=8000, provider=provider, model_name=model_name, base_url=base_url)
         return json.loads(clean_json(text))
 
 
-async def extract_increment_assets(new_chapters: list, existing_assets: dict, api_key: str, provider: str = None, model_name: str = None) -> dict:
+async def extract_increment_assets(new_chapters: list, existing_assets: dict, api_key: str, provider: str = None, model_name: str = None, base_url: str = None) -> dict:
     """只提取新章节中的新增角色和场景"""
     existing_chars = [f"{c['name']}（{c['id']}）" for c in existing_assets.get("characters", [])]
     existing_scenes = [f"{s['name']}（{s['id']}）" for s in existing_assets.get("scenes", [])]
@@ -135,7 +139,7 @@ async def extract_increment_assets(new_chapters: list, existing_assets: dict, ap
         structured = await chat_structured(
             api_key, EXTRACT_SYSTEM, prompt,
             response_model=IncrementExtractOutput,
-            max_tokens=3000, provider=provider, model_name=model_name,
+            max_tokens=3000, provider=provider, model_name=model_name, base_url=base_url,
         )
         return structured.model_dump()
     except Exception as e:
@@ -143,7 +147,7 @@ async def extract_increment_assets(new_chapters: list, existing_assets: dict, ap
         import logging
         logger = logging.getLogger(__name__)
         logger.warning(f"增量结构化提取失败，回退到普通解析: {e}")
-        text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=3000, provider=provider, model_name=model_name)
+        text = await chat(api_key, EXTRACT_SYSTEM, prompt, max_tokens=3000, provider=provider, model_name=model_name, base_url=base_url)
         return json.loads(clean_json(text))
 
 
@@ -186,7 +190,7 @@ CHARACTER_STATE_PROMPT = """从以下漫画剧本章节中，识别所有角色�
 - 只提取视觉上有明显差异的状态变化
 - 短暂出现（1个镜头内）的微小变化也要列出，让用户决定是否需要"""
 
-async def extract_character_states(chapters: list, existing_assets: dict, api_key: str, provider: str = None, model_name: str = None) -> dict:
+async def extract_character_states(chapters: list, existing_assets: dict, api_key: str, provider: str = None, model_name: str = None, base_url: str = None) -> dict:
     """从指定章节中提取角色状态变化"""
     chars = existing_assets.get("characters", [])
     if not chars:
@@ -207,7 +211,7 @@ async def extract_character_states(chapters: list, existing_assets: dict, api_ke
         structured = await chat_structured(
             api_key, CHARACTER_STATE_SYSTEM, prompt,
             response_model=ExtractCharacterStatesOutput,
-            max_tokens=4000, provider=provider, model_name=model_name,
+            max_tokens=4000, provider=provider, model_name=model_name, base_url=base_url,
         )
         return structured.model_dump()
     except Exception as e:
@@ -215,5 +219,5 @@ async def extract_character_states(chapters: list, existing_assets: dict, api_ke
         import logging
         logger = logging.getLogger(__name__)
         logger.warning(f"角色状态结构化提取失败，回退到普通解析: {e}")
-        text = await chat(api_key, CHARACTER_STATE_SYSTEM, prompt, max_tokens=4000, provider=provider, model_name=model_name)
+        text = await chat(api_key, CHARACTER_STATE_SYSTEM, prompt, max_tokens=4000, provider=provider, model_name=model_name, base_url=base_url)
         return json.loads(clean_json(text))

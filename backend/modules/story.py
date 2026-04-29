@@ -161,6 +161,7 @@ async def _generate_one_chapter(
     provider: str,
     model_name: str,
     world_setting: str,
+    base_url: str = None,
 ) -> dict:
     if is_first:
         prompt = STORY_PROMPT.format(
@@ -194,6 +195,7 @@ async def _generate_one_chapter(
                 api_key, effective_system, prompt,
                 response_model=response_model,
                 max_tokens=5000, provider=provider, model_name=model_name,
+                base_url=base_url,
             )
             result = structured.model_dump()
             break
@@ -204,6 +206,7 @@ async def _generate_one_chapter(
                 text = await chat(
                     api_key, effective_system, prompt,
                     max_tokens=5000, provider=provider, model_name=model_name,
+                    base_url=base_url,
                 )
                 last_text = text
                 result = json.loads(clean_json(text))
@@ -266,6 +269,7 @@ async def generate_story(
     provider: str = None,
     model_name: str = None,
     world_setting: str = "",
+    base_url: str = None,
 ) -> dict:
     all_chapters = []
     meta = {"title": f"{theme}的故事", "synopsis": outline}
@@ -277,7 +281,7 @@ async def generate_story(
             is_first=(ch_idx == 0), genre=genre, theme=theme,
             outline=outline, total_chapters=total_chapters,
             api_key=api_key, provider=provider, model_name=model_name,
-            world_setting=world_setting,
+            world_setting=world_setting, base_url=base_url,
         )
         all_chapters.append(ch)
 
@@ -330,6 +334,7 @@ async def continue_story(
     )
 
     new_chapters = []
+    text = ""
     try:
         # 首先尝试使用 instructor 结构化输出
         structured = await chat_structured(
@@ -383,7 +388,8 @@ async def adapt_chapters_task(
     api_key: str,
     provider: str,
     model_name: str,
-    on_chapter_done,   # async callback(chapter_index, adapted_script)
+    on_chapter_done,
+    base_url: str = None,
 ):
     """
     task：任务队列传入的 Task 对象，用于上报进度。
@@ -410,6 +416,7 @@ async def adapt_chapters_task(
                 max_tokens=4000,
                 provider=provider,
                 model_name=model_name,
+                base_url=base_url,
             )
             cleaned = _sanitize_adapted(adapted)
             ch["original_content"] = original

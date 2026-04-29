@@ -109,7 +109,14 @@ class TaskQueue:
         self._started = True
         for _ in range(self.MAX_WORKERS):
             asyncio.create_task(self._worker())
+        asyncio.create_task(self._cleanup_loop())
         logger.info(f"TaskQueue 启动，并发数={self.MAX_WORKERS}")
+
+    async def _cleanup_loop(self):
+        """每 10 分钟清理一次已完成的旧任务。"""
+        while True:
+            await asyncio.sleep(600)
+            self.cleanup_done(max_keep=200)
 
     async def _worker(self):
         while True:

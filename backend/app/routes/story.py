@@ -1,33 +1,32 @@
-from app.deps_story import (
-    app,
-    HTTPException,
-    BaseModel,
-    UploadFile,
-    File,
-    StreamingResponse,
-    asyncio,
-    json,
-    task_queue,
-    chat,
-    chat_stream,
-    clean_json,
-    _get_model_config,
-    _get_project_settings,
-    publish_pipeline_event,
-    migrate_project_data,
+import asyncio
+import json
+
+from fastapi import File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from app.context import app
+from app.core.pipeline_events import publish_pipeline_event
+from app.helpers.project_ops import _get_model_config, _get_project_settings
+from app.helpers.settings_ops import migrate_project_data
+from modules.ai_client import chat, chat_stream, clean_json
+from modules.file_manager import (
     create_project,
     get_settings,
     get_story,
-    save_story,
     save_assets,
+    save_story,
     save_storyboard,
-    generate_story,
-    continue_story,
-    adapt_chapters_task,
+)
+from modules.story import (
     ADAPT_PROMPT,
     _sanitize_adapted,
+    adapt_chapters_task,
+    continue_story,
+    generate_story,
 )
-from modules.resource_library_manager import sync_resource_library
+from modules.task_queue import task_queue
+from modules.resource_library_manager import async_sync_resource_library as sync_resource_library
 
 # ════════════════════════════════════════════════════
 # 上传剧本
@@ -54,22 +53,22 @@ def _extract_text_from_file(filename: str, file_bytes: bytes) -> str:
         raise HTTPException(400, f"不支持的文件格式：{ext}，请上传 txt / docx / pdf")
 
 
-CHAPTER_SPLIT_PROMPT = """请将以下剧本内容拆分成章节结构。
+CHAPTER_SPLIT_PROMPT = """请分析以下剧本，识别章节结构。
 
 要求：
-1. 识别章节边界（可能是"第X章"、"第X集"、"Chapter X"、空行分隔段落等各种格式）
-2. 如果没有明显章节分割，按故事情节节点自动划分，每章800-3000字
-3. 提取整部作品的标题（若原文无标题则根据内容自拟，10字以内）
+1. 识别章节边界（"第X章"、"第X集"、"Chapter X"、明显段落分隔等）
+2. 如无明显分割，按情节节点自动划分，每章建议800-3000字
+3. 提取整部作品标题（无则根据内容自拟，10字以内）
 4. 提取整体简介（2-3句话，100字以内）
 5. 识别题材（玄幻/都市/科幻/古风/悬疑/热血/恋爱/末世/其他）
 
-只输出JSON，格式如下：
+只输出JSON，不要包含章节正文内容，格式如下：
 {
   "title": "作品标题",
   "genre": "题材",
   "synopsis": "简介",
   "chapters": [
-    {"index": 1, "title": "章节标题（无则自拟）", "content": "章节完整内容"}
+    {"index": 1, "title": "章节标题", "start_marker": "章节开头的前20个字（用于定位）"}
   ]
 }
 
@@ -77,11 +76,56 @@ CHAPTER_SPLIT_PROMPT = """请将以下剧本内容拆分成章节结构。
 """
 
 
+def _split_chapters_by_markers(raw_text: str, chapters_meta: list) -> list:
+    """根据 AI 返回的 start_marker 在原文中定位章节边界，切割出各章内容。"""
+    if not chapters_meta:
+        return []
+
+    boundaries = []
+    search_start = 0
+    for ch in chapters_meta:
+        marker = (ch.get("start_marker") or "").strip()[:30]
+        if marker:
+            pos = raw_text.find(marker, search_start)
+            if pos == -1:
+                # 模糊匹配：取前10字
+                pos = raw_text.find(marker[:10], search_start)
+            if pos != -1:
+                boundaries.append(pos)
+                search_start = pos + 1
+                continue
+        # 找不到 marker，均分兜底
+        boundaries.append(None)
+
+    # 填补找不到的边界（均分）
+    total = len(raw_text)
+    n = len(chapters_meta)
+    for i, b in enumerate(boundaries):
+        if b is None:
+            boundaries[i] = total * i // n
+
+    result = []
+    for i, ch in enumerate(chapters_meta):
+        start = boundaries[i]
+        end = boundaries[i + 1] if i + 1 < len(boundaries) else len(raw_text)
+        content = raw_text[start:end].strip()
+        result.append({
+            "index": ch.get("index", i + 1),
+            "title": ch.get("title", f"第{i+1}章"),
+            "content": content,
+        })
+    return result
+
+
 @app.post("/api/story/upload-script")
 async def upload_script(
     file: UploadFile = File(...),
-    project_name: str = "",
-    api_key: str = "",
+    project_id: str = Form(""),
+    project_name: str = Form(""),
+    api_key: str = Form(""),
+    model_name: str = Form(""),
+    base_url: str = Form(""),
+    upload_mode: str = Form("replace"),  # "replace" | "append"
 ):
     file_bytes = await file.read()
     try:
@@ -94,26 +138,51 @@ async def upload_script(
     if not raw_text.strip():
         raise HTTPException(400, "文件内容为空")
 
-    MAX_CHARS = 15000
+    if not api_key or not api_key.strip():
+        raise HTTPException(400, "请先在「模型配置」中填写文本模型 API Key，再上传剧本")
+
+    # 从项目设置读取模型配置作为降级
+    try:
+        mc = _get_model_config(project_id, api_key)
+        provider = mc.get("provider")
+        fallback_model = mc.get("model_name")
+        fallback_base = mc.get("base_url")
+    except Exception:
+        provider = None
+        fallback_model = None
+        fallback_base = None
+
+    model_name = model_name.strip() or fallback_model or None
+    base_url = base_url.strip().rstrip("/") or fallback_base or None
+
+    MAX_CHARS = 30000
     truncated = len(raw_text) > MAX_CHARS
     text_for_ai = raw_text[:MAX_CHARS] if truncated else raw_text
 
+    # 只让 AI 做结构分析（输出章节标题+定位标记），不要求输出正文
+    # 这样 AI 输出量很小，不会被 max_tokens 截断
     try:
         ai_text = await chat(
             api_key,
             "你是专业的剧本编辑，输出必须是合法JSON，不包含任何其他内容。",
             CHAPTER_SPLIT_PROMPT + text_for_ai,
-            max_tokens=8000,
+            max_tokens=4000,
+            model_name=model_name or None,
+            base_url=base_url or None,
+            provider=provider,
         )
-        story_data = json.loads(clean_json(ai_text))
+        structure = json.loads(clean_json(ai_text))
     except Exception as e:
         raise HTTPException(500, f"AI 解析失败：{str(e)}")
 
-    chapters = story_data.get("chapters", [])
-    if not chapters:
+    chapters_meta = structure.get("chapters", [])
+    if not chapters_meta:
         raise HTTPException(500, "AI 未能识别出任何章节")
 
-    title = story_data.get("title", "未命名剧本")
+    # 用 marker 在原文中定位，切割出各章实际内容
+    chapters = _split_chapters_by_markers(raw_text, chapters_meta)
+
+    title = structure.get("title", "未命名剧本")
     for i, ch in enumerate(chapters):
         ch.setdefault("index", i + 1)
 
@@ -122,22 +191,53 @@ async def upload_script(
         for ch in sorted(chapters, key=lambda c: c.get("index", 0))
     )
 
-    story_obj = {
-        "title": title,
-        "genre": story_data.get("genre", "其他"),
-        "synopsis": story_data.get("synopsis", ""),
-        "chapters": chapters,
-        "full_text": full_text,
-        "total_chapters_plan": len(chapters),
-        "source": "uploaded",
-        "original_filename": file.filename,
-        "truncated": truncated,
-    }
+    if not project_id or not project_id.strip():
+        raise HTTPException(400, "请先选择或创建项目，再上传剧本")
+    project_id = project_id.strip()
+    migrate_project_data(project_id)
+
+    added_count = len(chapters)
+    skipped_count = 0
+
+    if upload_mode == "append":
+        existing = get_story(project_id) or {}
+        existing_chapters = existing.get("chapters", [])
+        existing_indices = {int(ch.get("index", 0)) for ch in existing_chapters}
+
+        new_chapters = [ch for ch in chapters if int(ch.get("index", 0)) not in existing_indices]
+        skipped_count = len(chapters) - len(new_chapters)
+        added_count = len(new_chapters)
+
+        merged = existing_chapters + new_chapters
+        merged.sort(key=lambda c: c.get("index", 0))
+
+        merged_full_text = f"《{existing.get('title', title)}》\n\n" + "".join(
+            f"第{ch['index']}章 {ch.get('title', '')}\n\n{ch.get('content', '')}\n\n"
+            for ch in merged
+        )
+
+        story_obj = {
+            **existing,
+            "chapters": merged,
+            "full_text": merged_full_text,
+            "total_chapters_plan": max(existing.get("total_chapters_plan", 0), len(merged)),
+            "truncated": truncated,
+        }
+    else:
+        story_obj = {
+            "title": title,
+            "genre": structure.get("genre", "其他"),
+            "synopsis": structure.get("synopsis", ""),
+            "chapters": chapters,
+            "full_text": full_text,
+            "total_chapters_plan": len(chapters),
+            "source": "uploaded",
+            "original_filename": file.filename,
+            "truncated": truncated,
+        }
 
     name = (project_name.strip() or title)[:40]
-    project_meta = create_project(name)
-    project_id = project_meta["id"]
-    migrate_project_data(project_id)
+    project_meta = {"id": project_id, "name": name}
     save_story(project_id, story_obj)
     # 发布管道事件
     await publish_pipeline_event(project_id, "text-import", "completed", "剧本文件上传完成")
@@ -148,7 +248,10 @@ async def upload_script(
         "project": project_meta,
         "story": story_obj,
         "truncated": truncated,
-        "chapter_count": len(chapters),
+        "chapter_count": len(story_obj["chapters"]),
+        "added_count": added_count,
+        "skipped_count": skipped_count,
+        "upload_mode": upload_mode,
     }
 
 
@@ -173,17 +276,21 @@ async def story_generate(req: StoryRequest):
     mc = settings.get("model_config", {})
     api_key = mc.get("api_key") or req.api_key
     ps = settings.get("project_settings", {})
+    global_settings = settings.get("global_settings", {}) if isinstance(settings.get("global_settings"), dict) else {}
+    ai_model = global_settings.get("ai_model", {}) if isinstance(global_settings.get("ai_model"), dict) else {}
+    text_base_url = str(ai_model.get("text_base_url") or "").strip().rstrip("/") or None
 
     result = await generate_story(
         genre=req.genre, theme=req.theme, outline=req.outline,
         chapters=req.chapters, total_chapters=req.total_chapters,
         api_key=api_key, provider=mc.get("provider"), model_name=mc.get("model_name"),
         world_setting=ps.get("world_setting", ""),
+        base_url=text_base_url,
     )
     save_story(req.project_id, result)
     # 清除旧的素材和分镜
     save_assets(req.project_id, {})
-    sync_resource_library(req.project_id, assets={})
+    await sync_resource_library(req.project_id, assets={})
     save_storyboard(req.project_id, {})
     # 发布管道事件
     await publish_pipeline_event(req.project_id, "story", "completed", "剧本生成完成")
@@ -217,6 +324,9 @@ async def story_generate_stream(
     _api_key = mc.get("api_key") or api_key
     ps = settings.get("project_settings", {})
     world_setting = ps.get("world_setting", "")
+    global_settings = settings.get("global_settings", {}) if isinstance(settings.get("global_settings"), dict) else {}
+    ai_model = global_settings.get("ai_model", {}) if isinstance(global_settings.get("ai_model"), dict) else {}
+    text_base_url = str(ai_model.get("text_base_url") or "").strip().rstrip("/") or None
 
     from modules.story import STORY_SYSTEM, STORY_PROMPT, _generate_one_chapter
 
@@ -259,6 +369,7 @@ async def story_generate_stream(
                     max_tokens=5000,
                     provider=mc.get("provider"),
                     model_name=mc.get("model_name"),
+                    base_url=text_base_url,
                 ):
                     accumulated += chunk
                     yield f"data: {json.dumps({'type': 'chunk', 'text': chunk}, ensure_ascii=False)}\n\n"
@@ -291,7 +402,7 @@ async def story_generate_stream(
                      "total_chapters_plan": total_chapters}
             save_story(project_id, story)
             save_assets(project_id, {})
-            sync_resource_library(project_id, assets={})
+            await sync_resource_library(project_id, assets={})
             save_storyboard(project_id, {})
             yield f"data: {json.dumps({'type': 'done', 'story': story}, ensure_ascii=False)}\n\n"
             # 异步发布管道事件，不阻塞流
@@ -323,7 +434,7 @@ async def story_continue(req: StoryContinueRequest):
     ps = _get_project_settings(req.project_id)
     result = await continue_story(
         story, req.count, mc["api_key"],
-        provider=mc["provider"], model_name=mc["model_name"],
+        provider=mc["provider"], model_name=mc["model_name"], base_url=mc["base_url"],
         world_setting=ps["world_setting"],
     )
     story["chapters"] = result["all_chapters"]
@@ -371,7 +482,7 @@ async def story_regen_chapter(req: RegenChapterRequest):
 
     text = await chat(mc["api_key"], "你是专业漫画编剧。输出必须是合法JSON。",
                       prompt, max_tokens=6000,
-                      provider=mc["provider"], model_name=mc["model_name"],
+                      provider=mc["provider"], model_name=mc["model_name"], base_url=mc["base_url"],
                       bypass_cache=True)
     new_ch = json.loads(clean_json(text))
     if "chapters" in new_ch:
@@ -423,7 +534,7 @@ async def detect_story_type(req: DetectStoryTypeRequest):
         mc["api_key"],
         "你是文学编辑，判断文体类型。只输出「小说」或「剧本」两个字之一。",
         DETECT_PROMPT + "\n\n" + sample,
-        max_tokens=10, provider=mc["provider"], model_name=mc["model_name"],
+        max_tokens=10, provider=mc["provider"], model_name=mc["model_name"], base_url=mc["base_url"],
     )
     story_type = "剧本" if "剧本" in result else "小说"
     story["story_type"] = story_type
@@ -455,7 +566,7 @@ async def adapt_chapter(req: AdaptChapterRequest):
         mc["api_key"],
         "你是专业影视剧本改编师，擅长将小说改写为标准影视剧本格式。",
         prompt, max_tokens=4000,
-        provider=mc["provider"], model_name=mc["model_name"],
+        provider=mc["provider"], model_name=mc["model_name"], base_url=mc["base_url"],
         bypass_cache=True,
     )
     cleaned = _sanitize_adapted(adapted)
@@ -504,6 +615,7 @@ async def adapt_all_chapters(req: AdaptAllRequest):
             api_key=mc["api_key"],
             provider=mc["provider"],
             model_name=mc["model_name"],
+            base_url=mc["base_url"],
             on_chapter_done=on_chapter_done,
         )
 

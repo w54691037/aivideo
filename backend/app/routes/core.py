@@ -1,32 +1,33 @@
-from app.deps_core import (
-    app,
-    HTTPException,
-    BaseModel,
-    Field,
-    StreamingResponse,
-    asyncio,
-    json,
-    datetime,
-    PROJECTS_DIR,
-    task_queue,
-    TaskStatus,
-    pipeline_event_manager,
-    publish_pipeline_event,
-    merge_settings,
-    _normalize_global_settings,
-    _validate_global_settings_payload,
-    _compute_workflow_status,
+import asyncio
+import json
+from datetime import datetime
+from typing import Optional
+
+from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.context import PROJECTS_DIR, app
+from app.core.pipeline_events import pipeline_event_manager, publish_pipeline_event
+from app.helpers.settings_ops import (
     _asset_library_stage_state,
+    _compute_workflow_status,
+    _normalize_global_settings,
     _now_iso,
+    _validate_global_settings_payload,
+    merge_settings,
     migrate_project_data,
-    list_projects,
+)
+from modules.file_manager import (
     create_project,
     delete_project,
-    get_project_data,
     get_meta,
+    get_project_data,
     get_settings,
+    list_projects,
     save_settings,
 )
+from modules.task_queue import TaskStatus, task_queue
 from modules.resource_library_manager import ensure_resource_library
 
 
@@ -84,6 +85,7 @@ async def api_workflow_status(project_id: str):
 
 class GlobalSettingsUpdateRequest(BaseModel):
     global_settings: dict = Field(default_factory=dict)
+    image_prompt_template: Optional[str] = None
 
 
 @app.get("/api/settings/{project_id}")
@@ -101,6 +103,7 @@ async def get_global_settings(project_id: str):
         "project_id": project_id,
         "global_settings": normalized,
         "last_updated": settings.get("last_updated"),
+        "image_prompt_template": settings.get("image_prompt_template") or "",
     }
 
 
@@ -117,6 +120,8 @@ async def update_global_settings(project_id: str, req: GlobalSettingsUpdateReque
     merged = _normalize_global_settings(merge_settings(current, req.global_settings or {}))
     settings["global_settings"] = merged
     settings["last_updated"] = _now_iso()
+    if req.image_prompt_template is not None:
+        settings["image_prompt_template"] = req.image_prompt_template
     save_settings(project_id, settings)
     await publish_pipeline_event(project_id, "global-settings", "completed", "全局设定已更新")
     return {
@@ -124,6 +129,7 @@ async def update_global_settings(project_id: str, req: GlobalSettingsUpdateReque
         "project_id": project_id,
         "global_settings": merged,
         "last_updated": settings["last_updated"],
+        "image_prompt_template": settings.get("image_prompt_template") or "",
     }
 
 

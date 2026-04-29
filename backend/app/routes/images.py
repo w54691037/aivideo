@@ -1,40 +1,38 @@
-from app.deps_images import (
-    app,
-    HTTPException,
-    BaseModel,
-    Field,
-    Optional,
-    UploadFile,
-    File,
-    Form,
-    Path,
-    PROJECTS_DIR,
-    uuid,
-    _ensure_project_exists,
-    _load_assets_library,
-    _find_generation_result,
-    _find_entity_record,
-    _find_approved_asset_by_id,
-    _append_approved_asset,
-    _legacy_slot_asset_type,
-    _sanitize_outfit_label,
-    _now_iso,
-    _publish_asset_library_stage,
-    _usage_frame_id,
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from fastapi import File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from app.context import PROJECTS_DIR, app
+from app.helpers.assets_ops import (
     _add_asset_usage,
-    _remove_asset_usage,
+    _append_approved_asset,
+    _ensure_project_exists,
+    _find_approved_asset_by_id,
+    _find_entity_record,
+    _find_generation_result,
     _get_asset_group,
-    _pick_scene_main_url,
     _get_image_slot_url,
-    _get_image_size,
+    _legacy_slot_asset_type,
+    _load_assets_library,
+    _pick_scene_main_url,
+    _remove_asset_usage,
+    _sanitize_outfit_label,
+    _usage_frame_id,
+)
+from app.helpers.project_ops import _get_image_size, _publish_asset_library_stage
+from app.helpers.settings_ops import _now_iso
+from modules.file_manager import (
     get_assets,
     get_settings,
-    save_assets,
-    save_settings,
-    save_image,
     list_project_images,
+    save_assets,
+    save_image,
+    save_settings,
 )
-from app.routes.assets import (
+from app.routes.assets_generate import (
     generate_asset_images,
     GenerateAssetRequest,
     GenerationRecipe,
@@ -44,7 +42,7 @@ from modules.image_generation import (
     resolve_image_provider,
     generate_image_bytes,
 )
-from modules.resource_library_manager import sync_resource_library
+from modules.resource_library_manager import async_sync_resource_library as sync_resource_library
 
 # ════════════════════════════════════════════════════
 # 图片管理
@@ -201,7 +199,7 @@ async def upload_image(
         }
         _append_approved_asset(assets, item_id, approved_item)
         save_assets(project_id, assets)
-        sync_resource_library(project_id, assets=assets)
+        await sync_resource_library(project_id, assets=assets)
     await _publish_asset_library_stage(project_id, assets)
     return {"path": path, "url": url, "filename": filename}
 
@@ -221,6 +219,7 @@ class LockReferenceImageRequest(BaseModel):
     asset_id: str = ""
     group_id: str = ""
     frame_id: str = ""
+    mode: str = "replace"   # "replace"（默认，覆盖）或 "append"（追加到数组）
 
 
 @app.post("/api/image-locks/reference")
@@ -240,16 +239,31 @@ async def lock_reference_image(req: LockReferenceImageRequest):
     settings = get_settings(req.project_id)
     locks = settings.setdefault("image_locks", {})
     cat_locks = locks.setdefault(req.category, {})
-    prev_lock_value = str(cat_locks.get(req.item_id) or "").strip()
+    # 兼容旧单值格式：读取时统一转成列表处理
+    raw_prev = cat_locks.get(req.item_id)
+    if isinstance(raw_prev, list):
+        prev_lock_list = [str(v).strip() for v in raw_prev if str(v).strip()]
+    elif raw_prev:
+        prev_lock_list = [str(raw_prev).strip()]
+    else:
+        prev_lock_list = []
+    # 单值格式取最后一个锁（用于旧逻辑的 usage 清理引用）
+    prev_lock_value = prev_lock_list[-1] if prev_lock_list else ""
     frame_ref = req.frame_id.strip() or _usage_frame_id(req.category, req.item_id, slot)
+    mode = (req.mode or "replace").strip().lower()
 
     if not slot and not asset_id and not group_id:
-        # 清理旧锁对应的 usage 记录（仅 asset_id 模式）
-        if prev_lock_value and prev_lock_value not in {"main", "front", "side", "back"} and not prev_lock_value.startswith("group_"):
+        # 清理全部旧锁对应的 usage 记录（仅 asset_id 模式）
+        old_asset_ids = [v for v in prev_lock_list if v and v not in {"main", "front", "side", "back"} and not v.startswith("group_")]
+        if old_asset_ids:
             assets = _load_assets_library(req.project_id, persist=False)
-            if _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id):
+            changed = False
+            for aid in old_asset_ids:
+                if _remove_asset_usage(assets, aid, frame_ref, preferred_entity_id=req.item_id):
+                    changed = True
+            if changed:
                 save_assets(req.project_id, assets)
-                sync_resource_library(req.project_id, assets=assets)
+                await sync_resource_library(req.project_id, assets=assets)
         cat_locks.pop(req.item_id, None)
         save_settings(req.project_id, settings)
         return {"ok": True, "image_locks": locks}
@@ -262,12 +276,15 @@ async def lock_reference_image(req: LockReferenceImageRequest):
             raise HTTPException(404, f"未找到资产：{asset_id}")
         if found_category != req.category:
             raise HTTPException(400, f"资产 {asset_id} 不属于 {req.category}")
-        # 切换锁定时，从旧资产移除 usage，避免重复脏数据
-        if prev_lock_value and prev_lock_value != asset_id and prev_lock_value not in {"main", "front", "side", "back"} and not prev_lock_value.startswith("group_"):
-            _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id)
+        if mode == "replace":
+            # replace 模式：移除旧锁的所有 usage
+            old_asset_ids = [v for v in prev_lock_list if v and v != asset_id and v not in {"main", "front", "side", "back"} and not v.startswith("group_")]
+            for aid in old_asset_ids:
+                _remove_asset_usage(assets, aid, frame_ref, preferred_entity_id=req.item_id)
+        # 无论 replace/append 都为新资产添加 usage
         _add_asset_usage(assets, asset_id, frame_ref, preferred_entity_id=req.item_id)
         save_assets(req.project_id, assets)
-        sync_resource_library(req.project_id, assets=assets)
+        await sync_resource_library(req.project_id, assets=assets)
         lock_value = asset_id
     elif group_id:
         assets = _load_assets_library(req.project_id, persist=False)
@@ -276,10 +293,16 @@ async def lock_reference_image(req: LockReferenceImageRequest):
             raise HTTPException(404, f"资产组不存在：{group_id}")
         if not group.get("composed_url"):
             raise HTTPException(400, "该资产组尚未拼合，请先执行 compose")
-        if prev_lock_value and prev_lock_value not in {"main", "front", "side", "back"} and not prev_lock_value.startswith("group_"):
-            if _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id):
-                save_assets(req.project_id, assets)
-                sync_resource_library(req.project_id, assets=assets)
+        if mode == "replace":
+            old_asset_ids = [v for v in prev_lock_list if v and v not in {"main", "front", "side", "back"} and not v.startswith("group_")]
+            if old_asset_ids:
+                changed = False
+                for aid in old_asset_ids:
+                    if _remove_asset_usage(assets, aid, frame_ref, preferred_entity_id=req.item_id):
+                        changed = True
+                if changed:
+                    save_assets(req.project_id, assets)
+                    await sync_resource_library(req.project_id, assets=assets)
         lock_value = group_id
     else:
         imgs = list_project_images(req.project_id)
@@ -288,14 +311,28 @@ async def lock_reference_image(req: LockReferenceImageRequest):
             img_url = _pick_scene_main_url(imgs, req.item_id)
         if not img_url:
             raise HTTPException(400, f"该槽位（{slot}）暂无图片，无法锁定。请先上传或生成图片。")
-        if prev_lock_value and prev_lock_value not in {"main", "front", "side", "back"} and not prev_lock_value.startswith("group_"):
-            assets = _load_assets_library(req.project_id, persist=False)
-            if _remove_asset_usage(assets, prev_lock_value, frame_ref, preferred_entity_id=req.item_id):
-                save_assets(req.project_id, assets)
-                sync_resource_library(req.project_id, assets=assets)
+        if mode == "replace":
+            old_asset_ids = [v for v in prev_lock_list if v and v not in {"main", "front", "side", "back"} and not v.startswith("group_")]
+            if old_asset_ids:
+                assets = _load_assets_library(req.project_id, persist=False)
+                changed = False
+                for aid in old_asset_ids:
+                    if _remove_asset_usage(assets, aid, frame_ref, preferred_entity_id=req.item_id):
+                        changed = True
+                if changed:
+                    save_assets(req.project_id, assets)
+                    await sync_resource_library(req.project_id, assets=assets)
         lock_value = slot
 
-    cat_locks[req.item_id] = lock_value
+    # 写入锁定：append 模式保留旧值追加；replace 模式直接覆盖
+    if mode == "append" and lock_value:
+        # 避免重复追加同一个值
+        new_list = [v for v in prev_lock_list if v != lock_value]
+        new_list.append(lock_value)
+        cat_locks[req.item_id] = new_list if len(new_list) > 1 else new_list[0]
+    else:
+        cat_locks[req.item_id] = lock_value
+
     save_settings(req.project_id, settings)
     return {
         "ok": True,
@@ -311,9 +348,61 @@ async def lock_reference_image_assets_alias(req: LockReferenceImageRequest):
     return await lock_reference_image(req)
 
 
+
 # ════════════════════════════════════════════════════
 # 图片生成
 # ════════════════════════════════════════════════════
+
+class UnlockSingleRefRequest(BaseModel):
+    project_id: str
+    category: str
+    item_id: str
+    lock_value: str   # 要从数组中移除的单个 lock_value（asset_id / slot / group_id）
+    frame_id: str = ""
+
+
+@app.post("/api/assets/unlock-single-ref")
+async def unlock_single_ref(req: UnlockSingleRefRequest):
+    """从多图锁定数组中移除单个 lock_value，不影响其他锁定图。"""
+    if req.category not in ("characters", "scenes"):
+        raise HTTPException(400, "category 必须是 characters 或 scenes")
+    lv = (req.lock_value or "").strip()
+    if not lv:
+        raise HTTPException(400, "lock_value 不能为空")
+
+    settings = get_settings(req.project_id)
+    locks = settings.setdefault("image_locks", {})
+    cat_locks = locks.setdefault(req.category, {})
+    raw = cat_locks.get(req.item_id)
+    if isinstance(raw, list):
+        current_list = [str(v).strip() for v in raw if str(v).strip()]
+    elif raw:
+        current_list = [str(raw).strip()]
+    else:
+        current_list = []
+
+    if lv not in current_list:
+        return {"ok": True, "image_locks": locks, "removed": False}
+
+    frame_ref = req.frame_id.strip() or _usage_frame_id(req.category, req.item_id, lv)
+    # 如果是 asset_id（非 slot 非 group），清理 usage 记录
+    if lv not in {"main", "front", "side", "back"} and not lv.startswith("group_"):
+        assets = _load_assets_library(req.project_id, persist=False)
+        if _remove_asset_usage(assets, lv, frame_ref, preferred_entity_id=req.item_id):
+            save_assets(req.project_id, assets)
+            await sync_resource_library(req.project_id, assets=assets)
+
+    new_list = [v for v in current_list if v != lv]
+    if not new_list:
+        cat_locks.pop(req.item_id, None)
+    elif len(new_list) == 1:
+        cat_locks[req.item_id] = new_list[0]   # 退回单值格式
+    else:
+        cat_locks[req.item_id] = new_list
+
+    save_settings(req.project_id, settings)
+    return {"ok": True, "image_locks": locks, "removed": True}
+
 
 
 def _save_img_and_meta(project_id: str, category: str, item_id: str,
@@ -347,6 +436,7 @@ async def _generate_with_auto_fallback(
     height: int,
     provider: str,
     endpoint: str,
+    model_name: str = "",
 ):
     actual_w, actual_h = int(width), int(height)
     fallback_used = False
@@ -358,6 +448,7 @@ async def _generate_with_auto_fallback(
             height=actual_h,
             provider=provider,
             endpoint=endpoint,
+            model_name=model_name,
         )
     except Exception:
         if max(actual_w, actual_h) >= 3000:
@@ -370,6 +461,7 @@ async def _generate_with_auto_fallback(
                 height=actual_h,
                 provider=provider,
                 endpoint=endpoint,
+                model_name=model_name,
             )
             fallback_used = True
         else:
@@ -422,7 +514,7 @@ async def generate_char_view(req: GenCharViewRequest):
     if style:
         prompt = f"{style}, {prompt}"
 
-    img_provider, img_endpoint = resolve_image_provider(req.project_id, settings)
+    img_provider, img_endpoint, img_model_name = resolve_image_provider(req.project_id, settings)
     img_bytes, actual_w, actual_h, fallback_used = await _generate_with_auto_fallback(
         prompt,
         req.img_api_key,
@@ -430,6 +522,7 @@ async def generate_char_view(req: GenCharViewRequest):
         img_h,
         img_provider,
         img_endpoint,
+        img_model_name,
     )
     char_name = char.get("name", req.character_id).replace("/", "_").replace(" ", "_")
     display_filename = f"{req.character_id}_{char_name}_{VIEW_LABEL[req.view]}.png"
@@ -494,7 +587,7 @@ async def generate_char_sheet(req: GenCharSheetRequest):
     if style:
         prompt = f"{style}, {prompt}"
 
-    img_provider, img_endpoint = resolve_image_provider(req.project_id, settings)
+    img_provider, img_endpoint, img_model_name = resolve_image_provider(req.project_id, settings)
     img_bytes, actual_w, actual_h, fallback_used = await _generate_with_auto_fallback(
         prompt,
         req.img_api_key,
@@ -502,6 +595,7 @@ async def generate_char_sheet(req: GenCharSheetRequest):
         img_h,
         img_provider,
         img_endpoint,
+        img_model_name,
     )
     char_name = char.get("name", req.character_id).replace("/", "_").replace(" ", "_")
     display_filename = f"{req.character_id}_{char_name}_设定页.png"
@@ -548,7 +642,7 @@ async def generate_scene_img(req: GenSceneImgRequest):
     if style:
         prompt = f"{style}, {prompt}"
 
-    img_provider, img_endpoint = resolve_image_provider(req.project_id, settings)
+    img_provider, img_endpoint, img_model_name = resolve_image_provider(req.project_id, settings)
     img_bytes, actual_w, actual_h, fallback_used = await _generate_with_auto_fallback(
         prompt,
         req.img_api_key,
@@ -556,6 +650,7 @@ async def generate_scene_img(req: GenSceneImgRequest):
         img_h,
         img_provider,
         img_endpoint,
+        img_model_name,
     )
     scene_name = scene.get("name", req.scene_id).replace("/", "_").replace(" ", "_")
     display_filename = f"{req.scene_id}_{scene_name}_场景.png"

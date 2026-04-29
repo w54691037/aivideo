@@ -17,10 +17,28 @@ from modules.video_model_adapter import (
 def _get_model_config(project_id: str, fallback_key: str = "") -> dict:
     settings = get_settings(project_id)
     model_config = settings.get("model_config", {})
+    global_settings = settings.get("global_settings", {}) if isinstance(settings.get("global_settings"), dict) else {}
+    ai_model = global_settings.get("ai_model", {}) if isinstance(global_settings.get("ai_model"), dict) else {}
+    api_keys = global_settings.get("api_keys", {}) if isinstance(global_settings.get("api_keys"), dict) else {}
+
+    provider = model_config.get("provider") or None
+    model_name = model_config.get("model_name") or None
+    base_url = str(ai_model.get("text_base_url") or "").strip().rstrip("/") or None
+
+    # 按优先级找 api_key：model_config > global_settings.api_keys[provider] > text key > custom key > fallback
+    api_key = (
+        model_config.get("api_key")
+        or (api_keys.get(provider) if provider else None)
+        or api_keys.get("text")
+        or api_keys.get("custom")
+        or fallback_key
+    )
+
     return {
-        "api_key": model_config.get("api_key") or fallback_key,
-        "provider": model_config.get("provider") or None,
-        "model_name": model_config.get("model_name") or None,
+        "api_key": api_key,
+        "provider": provider,
+        "model_name": model_name,
+        "base_url": base_url,
     }
 
 

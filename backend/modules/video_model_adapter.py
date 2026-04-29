@@ -8,6 +8,8 @@ v2: 引入 VideoAdapter 抽象层，将不同视频模型的 payload 构建逻�
 
 from typing import Dict, List, Any
 import asyncio
+import base64
+from urllib.parse import urlparse
 
 DEFAULT_VIDEO_MODEL = "seedance2.0"
 DEFAULT_OUTPUT_ASPECT = "16:9"
@@ -50,6 +52,32 @@ VIDEO_MODEL_PROFILES: Dict[str, dict] = {
         "supports_structured_image_params": True,
         "description": "通过 img_url（首帧）结构化参数引用素材",
     },
+    "generic": {
+        "key": "generic",
+        "label": "中转（grok-video）",
+        "prompt_mode": "flat_images",
+        "supports_inline_at_refs": False,
+        "supports_structured_image_params": True,
+        "stream": False,
+        "description": "中转 API，扁平 body：images 数组 + prompt + aspect_ratio，提交后轮询获取结果",
+    },
+    "ltx2.3": {
+        "key": "ltx2.3",
+        "label": "LTX 2.3",
+        "prompt_mode": "entity_images",
+        "supports_inline_at_refs": False,
+        "supports_structured_image_params": False,
+        "description": "自建服务，多图 + entity 声明传入",
+    },
+    "volcengine": {
+        "key": "volcengine",
+        "label": "小云雀（即梦AI Agent 2.0）",
+        "prompt_mode": "url_list",
+        "supports_inline_at_refs": False,
+        "supports_structured_image_params": True,
+        "stream": False,
+        "description": "火山引擎即梦AI，img_url_list 传图，签名鉴权，提交后轮询获取结果",
+    },
 }
 
 
@@ -63,6 +91,8 @@ def normalize_video_model(video_model: str | None) -> str:
         return "wan2.2"
     if "seedance" in model:
         return "seedance2.0"
+    if "ltx" in model:
+        return "ltx2.3"
     return DEFAULT_VIDEO_MODEL
 
 
@@ -120,6 +150,26 @@ class BaseVideoAdapter:
     def get_reference_hint(self) -> str:
         """获取引用提示"""
         raise NotImplementedError
+
+
+def _public_image_url(ref: dict, public_base_url: str = "") -> str:
+    """Return an externally reachable image URL when a public base is configured."""
+    url = str((ref or {}).get("resolvedUrl") or (ref or {}).get("url") or "").strip()
+    public_base = str(public_base_url or "").strip().rstrip("/")
+    if not public_base:
+        return url
+
+    local_url = str((ref or {}).get("url") or "").strip()
+    if local_url.startswith("/images/"):
+        return f"{public_base}{local_url}"
+
+    parsed = urlparse(url)
+    if parsed.hostname in {"localhost", "127.0.0.1"} and parsed.path.startswith("/images/"):
+        suffix = parsed.path
+        if parsed.query:
+            suffix = f"{suffix}?{parsed.query}"
+        return f"{public_base}{suffix}"
+    return url
 
 
 class SeedanceAdapter(BaseVideoAdapter):
@@ -203,6 +253,166 @@ class WanAdapter(BaseVideoAdapter):
         return "不要使用 @引用 语法，系统会在复制阶段输出 input.img_url 请求体。"
 
 
+class GenericVideoAdapter(BaseVideoAdapter):
+    """中转适配器：扁平 body（images 数组 + prompt + aspect_ratio），提交后轮询获取结果"""
+
+    async def build_payload(self, prompt: str, ref_images: List[dict],
+                          payload_model_id: str, aspect_label: str,
+                          image_processor=None, output_aspect: str = "", **kwargs) -> dict:
+        import logging as _lg
+        _lg.getLogger(__name__).info(f"[adapter] prompt入参({len(prompt)}字)前200={str(prompt)[:200]}")
+
+        public_base_url = kwargs.get("public_base_url") or ""
+
+        # 收集参考图 URL 列表（直接传 URL，不做 data URI 转换）
+        valid = [r for r in ref_images if r.get("url") or r.get("resolvedUrl")]
+        images = []
+        for ref in valid:
+            img_url = _public_image_url(ref, public_base_url)
+            images.append(img_url)
+
+        # 构建提示词：加上参考图描述前缀
+        prompt_text = (prompt or "").strip()
+        if valid:
+            desc_lines = []
+            for i, ref in enumerate(valid, 1):
+                kind_label = "角色" if ref.get("kind") == "character" else "场景"
+                desc = ref.get("label") or ref.get("filename") or f"参考图{i}"
+                desc_lines.append(f"【参考图{i}: {kind_label}·{desc}】")
+            prompt_text = f"{''.join(desc_lines)}\n{prompt_text}"
+            for i in range(1, len(valid) + 1):
+                tag = f"@图{i}"
+                if tag not in prompt_text:
+                    prompt_text += f" {tag}"
+
+        _lg.getLogger(__name__).info(f"[adapter] 最终prompt_text({len(prompt_text)}字)前300={prompt_text[:300]}")
+
+        # 扁平 body：符合文档要求
+        body = {
+            "model": payload_model_id,
+            "prompt": prompt_text.strip(),
+            "images": images,
+        }
+        if output_aspect:
+            body["aspect_ratio"] = output_aspect
+        if aspect_label:
+            body["size"] = aspect_label
+
+        return body
+
+    def get_reference_rules(self, asset_refs: str) -> str:
+        return """【素材引用规则（中转 grok-video）】
+- 多张参考图通过 images 数组传入 URL，系统自动处理
+- 每张图前会自动标注 【参考图N: 角色/场景·名称】，帮助模型理解每张图的用途
+- 提示词里用 @图1、@图2 指定各图的角色动作
+- 例如："@图1 走向窗边，@图2 站在门口"
+- 不要手写文件名或 @文件名 格式"""
+
+    def get_reference_hint(self) -> str:
+        return "系统会自动标注每张参考图的角色/场景信息。用 @图1、@图2 在提示词里指定各参考图的角色动作。"
+
+
+class VolcengineVideoAdapter(BaseVideoAdapter):
+    """小云雀（即梦AI Agent 2.0）：img_url_list + req_key + 签名鉴权，提交后轮询"""
+
+    async def build_payload(self, prompt: str, ref_images: List[dict],
+                            payload_model_id: str, aspect_label: str,
+                            image_processor=None, output_aspect: str = "", **kwargs) -> dict:
+        import logging as _lg
+        _lg.getLogger(__name__).info(f"[volcengine] prompt入参({len(prompt)}字)前200={str(prompt)[:200]}")
+
+        # 始终使用 data URI，避免 VolcEngine API 网关下载公网图片超时（504）
+        valid = [r for r in ref_images if r.get("url") or r.get("resolvedUrl")]
+        img_url_list = []
+        for ref in valid:
+            img_url = ref.get("url") or ref.get("resolvedUrl") or ""
+            if image_processor:
+                try:
+                    data_uri = await image_processor(img_url)
+                    img_url_list.append(data_uri)
+                    _lg.getLogger(__name__).info(f"[volcengine] 图片已转 data URI: {img_url[:60]}...")
+                except Exception as e:
+                    _lg.getLogger(__name__).warning(f"[volcengine] 图片转 data URI 失败: {e}")
+                    img_url_list.append(img_url)
+            else:
+                img_url_list.append(img_url)
+
+        _lg.getLogger(__name__).info(f"[volcengine] img_url_list 数量={len(img_url_list)}"
+                                     f" data URI={sum(1 for u in img_url_list if u.startswith('data:'))}")
+
+        # 画幅
+        ratio = output_aspect or ""
+        if ratio not in ("16:9", "9:16", "4:3", "3:4"):
+            ratio = "16:9"
+
+        req_key = payload_model_id or "pippit_iv2v_v20_cvtob_with_vinput"
+
+        return {
+            "req_key": req_key,
+            "prompt": prompt.strip(),
+            "img_url_list": img_url_list,
+            "ratio": ratio,
+        }
+    def get_reference_rules(self, asset_refs: str) -> str:
+        return """【素材引用规则（小云雀即梦AI）】
+- 参考图通过 img_url_list 数组传入 URL
+- 提示词描述角色动作即可，模型自动理解多图内容
+- 图片 URL 需要公网可访问"""
+
+    def get_reference_hint(self) -> str:
+        return "参考图 URL 需公网可访问。提示词里描述各角色的动作即可。"
+
+
+LTX_DEFAULT_NEGATIVE = (
+    "多余的手,多余的手指,多余的手臂,多余的脸,多余的嘴,双嘴,双脸,"
+    "嘴长在身体上,脸部错位,五官错位,身体融合,多人身体粘连,肢体穿插,"
+    "畸形手,错误手指数量,人物身份混乱,角色混合,多人融合,换脸,闪烁,"
+    "跳帧,模糊,低清晰度,画风混乱,AI artifacts"
+)
+
+
+class LtxAdapter(BaseVideoAdapter):
+    """LTX 2.3 适配器：直连自建服务，prompt + images(data URI) + width/height"""
+
+    _RESOLUTION_MAP = {
+        ("9:16", "720P"):  (720,  1280),
+        ("9:16", "1080P"): (1080, 1920),
+        ("16:9", "720P"):  (1280, 720),
+        ("16:9", "1080P"): (1920, 1080),
+    }
+
+    async def build_payload(self, prompt: str, ref_images: List[dict],
+                           payload_model_id: str, aspect_label: str,
+                           image_processor=None, **kwargs) -> dict:
+        images: list[str] = []
+        for img in ref_images:
+            url = img.get("url") or img.get("resolvedUrl") or ""
+            if not url:
+                continue
+            data_uri = await image_processor(url) if image_processor else url
+            images.append(data_uri)
+
+        output_aspect = kwargs.get("output_aspect") or "9:16"
+        width, height = self._RESOLUTION_MAP.get(
+            (output_aspect, aspect_label),
+            (720, 1280),
+        )
+
+        return {
+            "prompt": prompt,
+            "negative_prompt": LTX_DEFAULT_NEGATIVE,
+            "images": images,
+            "width": width,
+            "height": height,
+        }
+
+    def get_reference_rules(self, asset_refs: str) -> str:
+        return ""
+
+    def get_reference_hint(self) -> str:
+        return "系统自动将参考图以 data URI 传入自定义服务。"
+
+
 # 适配器注册表
 _ADAPTER_REGISTRY: Dict[str, BaseVideoAdapter] = {}
 
@@ -215,6 +425,12 @@ def _init_adapters():
             adapter = SeedanceAdapter(model_key, profile)
         elif model_key == "wan2.2":
             adapter = WanAdapter(model_key, profile)
+        elif model_key == "generic":
+            adapter = GenericVideoAdapter(model_key, profile)
+        elif model_key == "ltx2.3":
+            adapter = LtxAdapter(model_key, profile)
+        elif model_key == "volcengine":
+            adapter = VolcengineVideoAdapter(model_key, profile)
         else:
             # 默认回退到 Seedance 适配器
             adapter = SeedanceAdapter(model_key, profile)

@@ -11,9 +11,62 @@ FRONTEND_URL_BASE="http://127.0.0.1:8000/app/index.html"
 BUNDLE_FILE="$ROOT/frontend/dist/app.bundle.js"
 FRONTEND_BUILD_SCRIPT="$ROOT/scripts/build_frontend_bundle.sh"
 
+# ── 知识库服务配置 ──
+KB_DIR="$ROOT/zhishiku/prompt-kb-service"
+KB_VENV="$KB_DIR/.venv"
+KB_PYTHON="$KB_VENV/bin/python"
+KB_LOG="$ROOT/zhishiku/service.log"
+KB_PORT=8765
+
 green() { echo -e "\033[32m$1\033[0m"; }
 red()   { echo -e "\033[31m$1\033[0m"; }
 gray()  { echo -e "\033[90m$1\033[0m"; }
+
+kb_running() {
+    curl -s --connect-timeout 1 http://localhost:${KB_PORT}/api/health &>/dev/null
+}
+
+kb_pid() {
+    lsof -nP -iTCP:${KB_PORT} -sTCP:LISTEN -t 2>/dev/null | head -n1
+}
+
+start_knowledge_base() {
+    if [ ! -d "$KB_DIR" ]; then
+        gray "知识库目录不存在（$KB_DIR），跳过启动。"
+        return 0
+    fi
+
+    if kb_running; then
+        gray "知识库服务已在运行（端口 ${KB_PORT}）。"
+        return 0
+    fi
+
+    echo "启动知识库服务..."
+
+    # 首次安装依赖
+    if [ ! -f "$KB_PYTHON" ]; then
+        gray "  首次安装知识库依赖..."
+        cd "$KB_DIR"
+        python3 -m venv .venv
+        "$KB_VENV/bin/pip" install -r requirements.txt -q
+        cd "$ROOT"
+    fi
+
+    mkdir -p "$(dirname "$KB_LOG")"
+    cd "$KB_DIR"
+    nohup "$KB_PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port ${KB_PORT} > "$KB_LOG" 2>&1 &
+    cd "$ROOT"
+
+    # 等待就绪（最多 10 秒）
+    for _ in $(seq 1 10); do
+        sleep 1
+        if kb_running; then
+            green "  ✅ 知识库服务已就绪（端口 ${KB_PORT}）"
+            return 0
+        fi
+    done
+    gray "  ⚠️  知识库服务启动超时，主程序继续启动（知识库功能暂不可用）"
+}
 
 # ── 防重入：同一时刻只允许一个实例 ──
 if ! mkdir "$LOCK" 2>/dev/null; then
@@ -260,6 +313,9 @@ if [ ! -f "$BUNDLE_FILE" ]; then
         exit 1
     fi
 fi
+
+# ── 启动知识库服务 ──
+start_knowledge_base
 
 # ── 启动后端 ──
 echo "[2/3] 启动后端..."
